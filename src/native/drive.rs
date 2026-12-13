@@ -361,6 +361,9 @@ pub fn upload(
     cancel: &AtomicBool,
     environment: &[(String, String)],
 ) -> Result<(), String> {
+    if cfg!(feature = "dev-preview") {
+        return Err("Drive está en modo de solo lectura en DEV.".into());
+    }
     if relative
         .split('/')
         .any(|s| s.is_empty() || s == "." || s == "..")
@@ -386,6 +389,10 @@ pub fn upload(
 /// Connections created by Megalodon start read-only. This asks Google, in the
 /// browser, for permission to also save files (used for the image folder).
 pub fn allow_writes(config: &Path, cancel: &AtomicBool) -> Result<(), String> {
+    if cfg!(feature = "dev-preview") {
+        return Err("Drive está en modo de solo lectura en DEV.".into());
+    }
+
     let owned = config.starts_with(data::data_dir().join("drive"));
     if !owned {
         return Err(
@@ -485,17 +492,21 @@ impl Stream {
             {
                 return Err("No se pudo abrir la conexión de Drive.".into());
             }
+            // The protected local server challenges before touching Drive.
+            // Listing the remote root here used to delay even a cached library.
             if client
                 .get(&stream.base)
-                .basic_auth("megalodon", Some(&password))
                 .send()
-                .is_ok_and(|r| r.status().is_success())
+                .is_ok_and(|r| r.status() == reqwest::StatusCode::UNAUTHORIZED)
             {
                 return Ok(stream);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         Err("Drive no terminó de prepararse. Vuelve a intentarlo.".into())
+    }
+    pub fn relative_path<'a>(&self, url: &'a str) -> Option<&'a str> {
+        url.strip_prefix(&self.base)
     }
     pub fn url(&self, path: &str) -> Result<String, String> {
         let mut url = reqwest::Url::parse(&self.base).map_err(|_| "Ruta de Drive no válida.")?;

@@ -19,7 +19,7 @@ pub struct Files {
     pub media: HashMap<String, String>,
     pub pictures: HashMap<(String, String), String>,
     pub art_revision: String,
-    pub stream: Option<drive::Stream>,
+    pub stream: Option<Arc<drive::Stream>>,
     /// The library's image folder (relative to its root), found or to be created.
     pub art_folder: String,
     /// Whether that folder already exists in the library.
@@ -196,12 +196,13 @@ fn find_art_folder(configured: &str, paths: &std::collections::HashSet<String>) 
 impl Files {
     #[cfg(test)]
     pub fn load(source: Source, cancel: Arc<AtomicBool>) -> Result<Self, String> {
-        Self::load_with_art(source, cancel, "")
+        Self::load_with_art(source, cancel, "", |_| {})
     }
     pub fn load_with_art(
         source: Source,
         cancel: Arc<AtomicBool>,
         art_folder: &str,
+        show_cached: impl FnOnce(Self),
     ) -> Result<Self, String> {
         let metadata = data::data_dir().join("metadata").join(&source.id);
         let (entries, root, stream) = match &source.kind {
@@ -233,6 +234,27 @@ impl Files {
                 let executable = runtime.as_path();
                 let cached = cached_inventory(&source.id);
                 let fresh = cached.is_none();
+                // Reuse the same authenticated stream so refreshing cannot interrupt playback.
+                let mut stream = None;
+                if fresh
+                    && !cfg!(test)
+                    && let Ok(bytes) = std::fs::read(inventory_path(&source.id))
+                    && let Ok(old) = serde_json::from_slice::<Vec<drive::Entry>>(&bytes)
+                    && !old.is_empty()
+                {
+                    let live = Arc::new(drive::Stream::start(executable, config, remote)?);
+                    if let Ok(preview) = Self::from_entries(
+                        source.clone(),
+                        &cancel,
+                        art_folder,
+                        &old,
+                        None,
+                        Some(live.clone()),
+                    ) {
+                        show_cached(preview);
+                    }
+                    stream = Some(live);
+                }
                 let paths = match cached {
                     Some(entries) => entries,
                     None => drive::inventory(executable, config, remote, &cancel, &[])?,
@@ -247,7 +269,10 @@ impl Files {
                 if fresh {
                     save_inventory(&source.id, &paths);
                 }
-                let stream = drive::Stream::start(executable, config, remote)?;
+                let stream = match stream {
+                    Some(live) => live,
+                    None => Arc::new(drive::Stream::start(executable, config, remote)?),
+                };
                 (paths, None, Some(stream))
             }
             Kind::WebDav {
@@ -291,13 +316,25 @@ impl Files {
                     drive::WEBDAV_REMOTE,
                     &environment,
                 )?;
-                (paths, None, Some(stream))
+                (paths, None, Some(Arc::new(stream)))
             }
             _ => return Err("Esta conexión no contiene archivos directos.".into()),
         };
+        Self::from_entries(source, &cancel, art_folder, &entries, root, stream)
+    }
+
+    fn from_entries(
+        source: Source,
+        cancel: &AtomicBool,
+        art_folder: &str,
+        entries: &[drive::Entry],
+        root: Option<std::path::PathBuf>,
+        stream: Option<Arc<drive::Stream>>,
+    ) -> Result<Self, String> {
+        let metadata = data::data_dir().join("metadata").join(&source.id);
         let mut artwork_versions: Vec<_> = entries
             .iter()
-            .filter(|e| !is_video(Path::new(&e.path)))
+            .filter(|e| is_image(&e.path))
             .map(|e| format!("{}|{}", e.path, e.mod_time))
             .collect();
         artwork_versions.sort();
@@ -343,6 +380,13 @@ impl Files {
         // Names an item can be recognised by in the image folder: its title and
         // the folder that holds its video.
         let mut title_keys: HashMap<String, Vec<String>> = HashMap::new();
+        // Manually verified links stay local and follow the source + file ID.
+        // Never override a provider ID supplied by the library.
+        let movie_ids: HashMap<String, u64> =
+            std::fs::read(data::data_dir().join("movie-ids.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
         let nfo_root = root.as_deref().unwrap_or(&metadata);
         for entry in entries.iter().filter(|e| {
             is_video(Path::new(&e.path)) && !e.path.to_lowercase().starts_with(&art_prefix)
@@ -462,6 +506,11 @@ impl Files {
             }
             files.attach_art(&mut item, parent, &stem, &available, root.as_deref());
             if item.kind == "Movie" {
+                if item.provider_ids.is_empty()
+                    && let Some(id) = movie_ids.get(&item.id).filter(|v| **v > 0)
+                {
+                    item.provider_ids.insert("Tmdb".into(), id.to_string());
+                }
                 title_keys.insert(
                     id.clone(),
                     vec![
@@ -483,9 +532,52 @@ impl Files {
             files.items.push(item);
         }
         files.attach_library_art(&available, &title_keys, root.as_deref());
+        files.attach_recovered_art(&data::data_dir().join("recovered-art"));
         files.items.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(files)
     }
+    /// Local copies from a previous library are keyed by source-specific item IDs.
+    /// The library's own files always win; online alternatives remain available.
+    fn attach_recovered_art(&mut self, root: &Path) {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return;
+        };
+        let mut saved = HashMap::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !is_image(name) {
+                continue;
+            }
+            if let Some((id, kind)) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.rsplit_once('.'))
+                && matches!(kind, "Primary" | "Backdrop" | "Logo")
+            {
+                saved.insert((id.to_owned(), kind.to_owned()), path);
+            }
+        }
+        for item in &mut self.items {
+            for kind in ["Primary", "Backdrop", "Logo"] {
+                let key = (item.id.clone(), kind.to_owned());
+                if !self.pictures.contains_key(&key)
+                    && let Some(path) = saved.remove(&key)
+                {
+                    self.pictures
+                        .insert(key, path.to_string_lossy().into_owned());
+                    if kind == "Backdrop" {
+                        item.backdrop_image_tags.push("recovered".into());
+                    } else {
+                        item.image_tags.insert(kind.into(), "recovered".into());
+                    }
+                }
+            }
+        }
+    }
+
     /// The image folder is the person's curated choice: it wins over images next
     /// to the video and over every provider. One folder per title.
     fn attach_library_art(
@@ -907,12 +999,23 @@ fn read_nfo(path: &Path, item: &mut Item) {
         }
     }
     if let Some(name) = get("title").filter(|s| !s.trim().is_empty()) {
-        item.name = name.into();
+        use unicode_normalization::UnicodeNormalization;
+        item.name = name.trim().nfc().collect();
     }
-    item.overview = get("plot").map(str::to_owned);
+    // A number of NFO exporters fill a missing plot with the title.
+    item.overview = get("plot")
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && !s.eq_ignore_ascii_case(&item.name)
+                && super::jellyfin::search_key(s) != super::jellyfin::search_key(&item.name)
+        })
+        .map(str::to_owned);
     if let Some(date) = get("dateadded") {
         item.date_created = Some(date.replace(' ', "T"));
     }
+    item.premiere_date = get("aired").or_else(|| get("premiered")).map(str::to_owned);
+    item.official_rating = get("mpaa").map(str::to_owned);
     item.community_rating = get("rating").and_then(|s| s.parse().ok());
     item.production_year = get("year")
         .and_then(|s| s.parse().ok())
@@ -977,6 +1080,143 @@ fn tidy_title(item: &mut Item) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "Explicit MEGALODON_DATA_DIR, cached inventory and provider access"]
+    fn saved_catalog_metadata() {
+        use super::super::metadata;
+        assert!(std::env::var_os("MEGALODON_DATA_DIR").is_some());
+        let store = sources::Store::load().unwrap();
+        let source = store
+            .entries
+            .into_iter()
+            .find(|i| Some(&i.id) == store.active.as_ref())
+            .unwrap();
+        let entries: Vec<drive::Entry> =
+            serde_json::from_slice(&std::fs::read(inventory_path(&source.id)).unwrap()).unwrap();
+        let root = data::data_dir().join("metadata").join(&source.id);
+        let cancel = AtomicBool::new(false);
+        let start = std::time::Instant::now();
+        let files = Files::from_entries(source, &cancel, "", &entries, Some(root), None).unwrap();
+        eprintln!(
+            "Index: {} items in {:?}",
+            files.items.len(),
+            start.elapsed()
+        );
+        let mut seasons: HashMap<String, metadata::Seasons> = HashMap::new();
+        for ep in &files.items {
+            if let (Some(id), Some(s)) = (&ep.series_id, ep.parent_index_number) {
+                seasons
+                    .entry(id.clone())
+                    .or_default()
+                    .entry(s)
+                    .or_default()
+                    .push(ep.clone());
+            }
+        }
+        let mut mapped = 0;
+        let mut plots = 0;
+        let mut durations = 0;
+        let mut scores = 0;
+        let mut movie_ids = 0;
+        let mut online = std::collections::HashSet::new();
+        let recovered = files
+            .pictures
+            .values()
+            .filter(|v| v.contains("recovered-art"))
+            .count();
+        eprintln!(
+            "Library art: {} files, {} recovered",
+            files.pictures.len(),
+            recovered
+        );
+        let catalog = files.catalog(Default::default());
+        let count = metadata::run(
+            catalog.items,
+            seasons,
+            metadata::Settings::load(),
+            &cancel,
+            |status| eprintln!("{status}"),
+            |patch| {
+                if patch.alternatives.values().any(|items| !items.is_empty()) {
+                    online.insert(patch.id.clone());
+                }
+                if patch.tmdb.is_some()
+                    && files
+                        .items
+                        .iter()
+                        .any(|i| i.id == patch.id && i.kind == "Movie")
+                {
+                    movie_ids += 1;
+                }
+                if !patch.episodes.is_empty() {
+                    for mut ep in files.episodes(&patch.id) {
+                        patch.apply_episode(&mut ep);
+                        plots += usize::from(
+                            ep.overview
+                                .as_deref()
+                                .is_some_and(|s| !s.is_empty() && s != ep.name),
+                        );
+                        durations += usize::from(ep.run_time_ticks.is_some());
+                        scores += usize::from(ep.community_rating.is_some());
+                    }
+                    eprintln!(
+                        "Episodes matched: {}/{}",
+                        patch.episodes.len(),
+                        files.episodes(&patch.id).len()
+                    );
+                    mapped += patch.episodes.len();
+                }
+            },
+        )
+        .unwrap();
+        eprintln!(
+            "{} titles and {} episodes in {:?}",
+            count,
+            mapped,
+            start.elapsed()
+        );
+        eprintln!(
+            "Episode summaries {plots}, runtimes {durations}, ratings {scores}. TMDB movies {movie_ids}."
+        );
+        eprintln!("Online alternatives available for {} titles", online.len());
+        assert!(count > 0 && mapped > 0);
+    }
+    #[test]
+    fn recovered_art_only_fills_gaps() {
+        let root = std::env::temp_dir().join(format!("megalodon-art-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Film.mkv"), []).unwrap();
+        std::fs::write(root.join("poster.jpg"), [1]).unwrap();
+        let mut library = Files::load(
+            sources::folder(&root, "Test").unwrap(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let id = library.items[0].id.clone();
+        let poster = library.pictures[&(id.clone(), "Primary".into())].clone();
+        for kind in ["Primary", "Backdrop"] {
+            std::fs::write(root.join(format!("{id}.{kind}.jpg")), [2]).unwrap();
+        }
+        library.attach_recovered_art(&root);
+        assert_eq!(library.pictures[&(id.clone(), "Primary".into())], poster);
+        assert_eq!(library.items[0].backdrop_image_tags, ["recovered"]);
+        assert!(library.pictures.contains_key(&(id, "Backdrop".into())));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn repeated_nfo_title_is_not_a_synopsis() {
+        let path = std::env::temp_dir().join(format!("megalodon-nfo-{}.nfo", std::process::id()));
+        std::fs::write(
+            &path,
+            "<episodedetails><title>He\u{301}roe</title><plot>Héroe</plot></episodedetails>",
+        )
+        .unwrap();
+        let mut item = Item::default();
+        read_nfo(&path, &mut item);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(item.name, "Héroe");
+        assert!(item.overview.is_none());
+    }
     #[test]
     fn filename_metadata_is_separated_without_guessing_titles() {
         let mut movie = Item {

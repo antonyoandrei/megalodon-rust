@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::Read,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -212,6 +212,8 @@ impl Settings {
 pub struct State {
     pub settings: Settings,
     pub tmdb_input: String,
+    pub tmdb_status: String,
+    pub refresh_pending: bool,
     pub fanart_input: String,
     pub busy: bool,
     /// Settings changed since the last enrichment run.
@@ -228,14 +230,16 @@ pub struct State {
     pub uploading: Option<(String, String)>,
     /// Video frames for Seguir viendo: `item#slot` → true while extracting, false if it failed.
     pub frames: HashMap<String, bool>,
-    /// Set while drawing the Seguir viendo row, whose cards reveal a frame on hover.
-    pub preview_frames: bool,
+    /// Wake a focused preview when a background extraction finishes.
+    pub frame_revision: u64,
 }
 impl Default for State {
     fn default() -> Self {
         Self {
             settings: Settings::load(),
             tmdb_input: String::new(),
+            tmdb_status: String::new(),
+            refresh_pending: false,
             fanart_input: String::new(),
             busy: false,
             dirty: false,
@@ -247,7 +251,7 @@ impl Default for State {
             uploads: HashMap::new(),
             uploading: None,
             frames: HashMap::new(),
-            preview_frames: false,
+            frame_revision: 0,
         }
     }
 }
@@ -257,6 +261,10 @@ pub struct Patch {
     pub name: Option<String>,
     pub overview: Option<String>,
     pub year: Option<u32>,
+    #[serde(default)]
+    pub premiere: Option<String>,
+    #[serde(default)]
+    pub rating: Option<f64>,
     pub runtime: Option<u64>,
     pub genres: Vec<String>,
     pub tmdb: Option<u64>,
@@ -269,10 +277,167 @@ pub struct Patch {
     /// Ranked alternatives per kind for the picker; the first is the recommendation.
     #[serde(default)]
     pub alternatives: HashMap<String, Vec<Alternative>>,
-    /// Series only: TMDB still per episode, keyed `S{season}E{episode}`.
-    #[serde(default)]
-    pub episode_stills: HashMap<String, String>,
+    /// Mapped to the library ID, since regional episode orders can differ.
+    #[serde(skip)]
+    pub episodes: std::sync::Arc<HashMap<String, EpisodeInfo>>,
 }
+
+#[derive(Clone, Default)]
+pub struct EpisodeInfo {
+    name: Option<String>,
+    expanded_name: Option<String>,
+    overview: Option<String>,
+    aired: Option<String>,
+    runtime: Option<u64>,
+    rating: Option<f64>,
+    pub still: Option<String>,
+}
+
+fn rating(value: &Value) -> Option<f64> {
+    value["vote_average"]
+        .as_f64()
+        .filter(|n| *n > 0.0 && *n <= 10.0)
+}
+
+fn minutes(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .filter(|m| *m > 0 && *m <= 1440)
+        .map(|m| m * 600_000_000)
+}
+
+fn nonempty(value: &Value) -> Option<&str> {
+    value.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn generic_title(title: &str) -> bool {
+    let name = title.trim().to_lowercase();
+    name.is_empty()
+        || ["episode ", "episodio ", "capítulo "].iter().any(|prefix| {
+            name.strip_prefix(prefix)
+                .is_some_and(|s| s.parse::<u32>().is_ok())
+        })
+        || name.rsplit(" - ").next().is_some_and(|part| {
+            part.strip_prefix('s')
+                .and_then(|code| code.split_once('e'))
+                .is_some_and(|(s, e)| s.parse::<u32>().is_ok() && e.parse::<u32>().is_ok())
+        })
+}
+
+impl EpisodeInfo {
+    fn from_tmdb(ep: &Value) -> Self {
+        Self {
+            expanded_name: None,
+            name: nonempty(&ep["name"])
+                .filter(|n| !generic_title(n))
+                .map(str::to_owned),
+            overview: nonempty(&ep["overview"]).map(str::to_owned),
+            aired: nonempty(&ep["air_date"]).map(str::to_owned),
+            runtime: minutes(&ep["runtime"]),
+            rating: rating(ep),
+            still: nonempty(&ep["still_path"])
+                .filter(|p| p.starts_with('/') && !p.contains("..") && !p.contains('?'))
+                .map(|path| format!("https://image.tmdb.org/t/p/original{path}")),
+        }
+    }
+
+    fn fill(&self, item: &mut Item) {
+        if let Some(name) = &self.expanded_name {
+            item.name = name.clone();
+        } else if generic_title(&item.name)
+            && let Some(name) = &self.name
+        {
+            item.name = name.clone();
+        }
+        if item.overview.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            item.overview = self.overview.clone();
+        }
+        if item.premiere_date.is_none() {
+            item.premiere_date = self.aired.clone();
+        }
+        item.production_year = item
+            .production_year
+            .or_else(|| item.premiere_date.as_deref()?.get(..4)?.parse().ok());
+        item.run_time_ticks = item.run_time_ticks.filter(|v| *v > 0).or(self.runtime);
+        item.community_rating = item.community_rating.filter(|v| *v > 0.0).or(self.rating);
+    }
+}
+
+pub type Seasons = BTreeMap<u32, Vec<Item>>;
+
+fn episode_match<'a>(
+    item: &Item,
+    entries: &'a [Value],
+    translated: &[Value],
+    same_order: bool,
+) -> Option<&'a Value> {
+    if let Some(id) = provider(item, "Tmdb") {
+        let id = id.parse::<u64>().ok()?;
+        return entries.iter().find(|e| e["id"].as_u64() == Some(id));
+    }
+    let index = u64::from(item.index_number?);
+    let numbered = entries
+        .iter()
+        .find(|e| e["episode_number"].as_u64() == Some(index));
+    if generic_title(&item.name) {
+        return numbered;
+    }
+    let title = normalized(&item.name);
+    if title.is_empty() {
+        return None;
+    }
+    let mut exact = entries
+        .iter()
+        .filter(|ep| localized_title(ep, translated).any(|s| normalized(s) == title));
+    if let Some(found) = exact.next() {
+        return exact.next().is_none().then_some(found);
+    }
+    if same_order {
+        return numbered;
+    }
+    // Some NFO exporters cut an entire season's titles at 13 characters.
+    // Accept only a unique long prefix, near its local episode number.
+    if title.chars().count() >= 10 {
+        let mut matches = entries.iter().filter(|ep| {
+            ep["episode_number"]
+                .as_u64()
+                .is_some_and(|n| n.abs_diff(index) <= 4)
+                && localized_title(ep, translated).any(|s| normalized(s).starts_with(&title))
+        });
+        if let Some(found) = matches.next() {
+            return matches.next().is_none().then_some(found);
+        }
+    }
+    None
+}
+
+fn localized_title<'a>(ep: &'a Value, translated: &'a [Value]) -> impl Iterator<Item = &'a str> {
+    nonempty(&ep["name"]).into_iter().chain(
+        translated
+            .iter()
+            .filter(|t| t["id"] == ep["id"])
+            .filter_map(|t| nonempty(&t["name"])),
+    )
+}
+
+// Only bridge a short gap if the two independently matched neighbours agree
+// on the same shift. Never extrapolate across a season boundary or a cut.
+fn bounded_match<'a>(
+    index: u32,
+    confirmed: &BTreeMap<u32, u64>,
+    entries: &'a [Value],
+) -> Option<&'a Value> {
+    let (&left, &a) = confirmed.range(..index).next_back()?;
+    let (&right, &b) = confirmed.range(index..).next()?;
+    if right - left > 4 || b.checked_sub(a)? != u64::from(right - left) {
+        return None;
+    }
+    let number = a.checked_add(u64::from(index - left))?;
+    entries
+        .iter()
+        .find(|ep| ep["episode_number"].as_u64() == Some(number))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Alternative {
     pub url: String,
@@ -321,6 +486,21 @@ impl Patch {
         }
         self
     }
+    pub fn apply_episode(&self, item: &mut Item) {
+        if item.series_id.as_deref() != Some(&self.id) {
+            return;
+        }
+        if let Some(name) = &self.name {
+            item.series_name = Some(name.clone());
+        }
+        if item.genres.is_empty() {
+            item.genres = self.genres.clone();
+        }
+        if let Some(info) = self.episodes.get(&item.id) {
+            info.fill(item);
+        }
+    }
+
     pub fn apply(&self, item: &mut Item) {
         if let Some(name) = &self.name {
             item.name = name.clone();
@@ -331,8 +511,12 @@ impl Patch {
         {
             item.overview = Some(plot.clone());
         }
-        item.production_year = self.year.or(item.production_year);
-        item.run_time_ticks = item.run_time_ticks.or(self.runtime);
+        item.production_year = item.production_year.or(self.year);
+        if item.premiere_date.is_none() {
+            item.premiere_date = self.premiere.clone();
+        }
+        item.community_rating = item.community_rating.filter(|v| *v > 0.0).or(self.rating);
+        item.run_time_ticks = item.run_time_ticks.filter(|v| *v > 0).or(self.runtime);
         if item.genres.is_empty() {
             item.genres = self.genres.clone();
         }
@@ -501,7 +685,7 @@ fn provider(item: &Item, key: &str) -> Option<String> {
         .map(|(_, v)| v.clone())
 }
 fn normalized(s: &str) -> String {
-    s.to_lowercase()
+    super::jellyfin::search_key(s)
         .chars()
         .filter(|c| c.is_alphanumeric())
         .collect()
@@ -543,6 +727,33 @@ fn search_match<'a>(item: &Item, results: &'a [Value]) -> Option<&'a Value> {
         Some(result)
     }
 }
+// Only consider an alternate movie title for a single candidate from the
+// exact release year. A franchise name alone never identifies an installment.
+fn alternate_movie_name(local: &str, alias: &str) -> bool {
+    let title = normalized(local);
+    if title == normalized(alias) {
+        return true;
+    }
+    if let Some((series, subtitle)) = local.split_once(" - ") {
+        if let Some((prefix, rest)) = alias.split_once(':') {
+            let prefix = prefix.trim_end_matches(|c: char| c.is_ascii_digit() || c.is_whitespace());
+            if normalized(prefix) == normalized(series) && normalized(rest) == normalized(subtitle)
+            {
+                return true;
+            }
+        }
+        let alt = normalized(alias);
+        if alt.chars().count() >= 10
+            && alt != normalized(series)
+            && alt.contains(&normalized(series))
+            && subtitle.split(" - ").any(|s| normalized(s) == alt)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn tvmaze_match<'a>(item: &Item, results: &'a [Value]) -> Option<&'a Value> {
     let tvdb = provider(item, "Tvdb");
     let imdb = provider(item, "Imdb");
@@ -570,6 +781,81 @@ fn tvmaze_match<'a>(item: &Item, results: &'a [Value]) -> Option<&'a Value> {
     });
     let found = matches.next()?;
     matches.next().is_none().then_some(found)
+}
+
+const TMDB_API: &str = "https://api.themoviedb.org/3";
+
+pub(super) fn tmdb_token(value: &str) -> Result<&str, &'static str> {
+    let value = value.trim();
+    let token = match value.split_once(' ') {
+        Some((scheme, token)) if scheme.eq_ignore_ascii_case("Bearer") => token.trim(),
+        _ => value,
+    };
+    if token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(
+            "TMDB necesita el token de lectura largo (API Read Access Token). Has pegado la clave corta v3.",
+        );
+    }
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Revisa el formato del token de lectura de TMDB.");
+    }
+    Ok(token)
+}
+
+fn metadata_client(
+    ipv4: &[std::net::SocketAddr],
+) -> Result<reqwest::blocking::Client, &'static str> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("Megalodon/", env!("CARGO_PKG_VERSION")));
+    if !ipv4.is_empty() {
+        builder = builder.resolve_to_addrs("api.themoviedb.org", ipv4);
+    }
+    builder
+        .build()
+        .map_err(|_| "No se puede iniciar la búsqueda de fichas.")
+}
+
+fn tmdb_auth_result(status: u16, success: bool) -> Result<(), &'static str> {
+    match status {
+        200 if success => Ok(()),
+        401 | 403 => Err("TMDB ha rechazado el token. Revisa el token de lectura."),
+        429 => Err("TMDB ha limitado las consultas. Inténtalo más tarde."),
+        _ => Err("TMDB no ha podido confirmar el acceso. Inténtalo más tarde."),
+    }
+}
+
+// Probe outside the metadata cache. Retry a broken dual-stack route only on
+// transport errors, keeping TLS, the hostname and other providers unchanged.
+fn verify_tmdb(client: &mut reqwest::blocking::Client, token: &str) -> Result<(), &'static str> {
+    use std::net::ToSocketAddrs;
+    const OFFLINE: &str = "No se pudo contactar con TMDB. Revisa la conexión e inténtalo de nuevo.";
+    let probe = |c: &reqwest::blocking::Client| {
+        c.get(format!("{TMDB_API}/authentication"))
+            .bearer_auth(token)
+            .send()
+    };
+    let response = match probe(client) {
+        Ok(response) => response,
+        Err(_) => {
+            let ipv4: Vec<_> = ("api.themoviedb.org", 443)
+                .to_socket_addrs()
+                .map_err(|_| OFFLINE)?
+                .filter(|addr| addr.is_ipv4())
+                .collect();
+            if ipv4.is_empty() {
+                return Err(OFFLINE);
+            }
+            *client = metadata_client(&ipv4)?;
+            probe(client).map_err(|_| OFFLINE)?
+        }
+    };
+    let status = response.status().as_u16();
+    let success = status == 200
+        && serde_json::from_reader::<_, Value>(response.take(8192))
+            .is_ok_and(|body| body["success"] == true);
+    tmdb_auth_result(status, success)
 }
 
 struct Api {
@@ -622,7 +908,7 @@ impl Api {
             return Ok(value);
         }
         let base = match provider {
-            "TMDB" => "https://api.themoviedb.org/3",
+            "TMDB" => TMDB_API,
             "TVmaze" => "https://api.tvmaze.com",
             "AniList" => "https://graphql.anilist.co",
             "Kitsu" => "https://kitsu.io/api/edge",
@@ -709,7 +995,6 @@ impl Api {
     fn enrich(
         &self,
         item: &Item,
-        seasons: &[u32],
         settings: &Settings,
         cancel: &AtomicBool,
     ) -> Result<Option<Patch>, String> {
@@ -741,7 +1026,16 @@ impl Api {
             }
             // Titles may be in English or in the library's own language (often
             // Spanish here): search in the preferred language, then in Spanish.
-            for language in [settings.tmdb_language(), "es-ES"] {
+            let mut candidate = None;
+            let name = clean_name(item);
+            for language in [
+                settings.tmdb_language(),
+                if settings.language == "en" {
+                    "es-ES"
+                } else {
+                    "en-US"
+                },
+            ] {
                 if tmdb.is_some() {
                     break;
                 }
@@ -761,6 +1055,36 @@ impl Api {
                     .as_array()
                     .and_then(|r| search_match(item, r))
                     .and_then(|v| v["id"].as_u64());
+                if !tv
+                    && tmdb.is_none()
+                    && let Some(year) = item.production_year
+                    && let Some([one]) = found["results"].as_array().map(Vec::as_slice)
+                    && one["release_date"].as_str().and_then(|s| s.get(..4))
+                        == Some(&year.to_string())
+                    && let Some(id) = one["id"].as_u64()
+                {
+                    candidate = Some(id);
+                    if nonempty(&one["title"])
+                        .is_some_and(|alias| alternate_movie_name(&name, alias))
+                    {
+                        tmdb = Some(id);
+                    }
+                }
+            }
+            if tmdb.is_none()
+                && let Some(id) = candidate
+                && let Ok(aliases) = self.json(
+                    "TMDB",
+                    &format!("/movie/{id}/alternative_titles"),
+                    &[],
+                    cancel,
+                )
+                && aliases["id"].as_u64() == Some(id)
+                && aliases["titles"].as_array().into_iter().flatten().any(|a| {
+                    nonempty(&a["title"]).is_some_and(|alias| alternate_movie_name(&name, alias))
+                })
+            {
+                tmdb = Some(id);
             }
             if let Some(id) = tmdb {
                 details = self.json(
@@ -930,8 +1254,6 @@ impl Api {
                 .flatten()
                 .any(|c| quality(c, kind, &settings.language).is_some_and(|q| q.0 == 1))
         };
-        let missing =
-            |kind: &str, list: &HashMap<&str, Vec<Candidate>>| wanted(kind) && lacking(kind, list);
         // Cinemeta is cheap and keyless: it also fills the picker for titles
         // whose library images are already present.
         if settings.active(Provider::Cinemeta)
@@ -952,7 +1274,7 @@ impl Api {
         }
         if (settings.active(Provider::Anilist) || settings.active(Provider::Kitsu))
             && !self.anime_unavailable.get()
-            && (missing("Backdrop", &candidates) || missing("Primary", &candidates))
+            && (lacking("Backdrop", &candidates) || lacking("Primary", &candidates))
         {
             match self.anime(item, tv, settings, cancel) {
                 Ok(found) => {
@@ -981,9 +1303,9 @@ impl Api {
                 .as_str()
                 .and_then(|s| s.get(..4))
                 .and_then(|s| s.parse().ok()),
-            runtime: details["runtime"]
-                .as_u64()
-                .map(|m| m.saturating_mul(600_000_000)),
+            premiere: text(if tv { "first_air_date" } else { "release_date" }),
+            rating: rating(&details),
+            runtime: minutes(&details["runtime"]),
             tmdb,
             tvmaze: tvmaze_id,
             genres: details["genres"]
@@ -1006,43 +1328,128 @@ impl Api {
             }
         }
         patch.images = patch.auto_images.clone();
-        // Each episode's own picture, one request per season the library has.
-        if tv
-            && settings.active(Provider::Tmdb)
-            && !self.tmdb.is_empty()
-            && let Some(id) = tmdb
-        {
-            for season in seasons {
-                let data = self.json(
-                    "TMDB",
-                    &format!("/tv/{id}/season/{season}"),
-                    &[("language", settings.tmdb_language().into())],
-                    cancel,
-                )?;
-                for episode in data["episodes"].as_array().into_iter().flatten() {
-                    let Some(path) = episode["still_path"]
-                        .as_str()
-                        .filter(|p| p.starts_with('/') && !p.contains("..") && !p.contains('?'))
-                    else {
-                        continue;
-                    };
-                    let number = number(&episode["episode_number"]);
-                    patch.episode_stills.insert(
-                        format!("S{season}E{number}"),
-                        format!("https://image.tmdb.org/t/p/original{path}"),
-                    );
-                }
-            }
-        }
         if patch.name.is_none()
             && patch.overview.is_none()
             && patch.genres.is_empty()
             && patch.alternatives.is_empty()
-            && patch.episode_stills.is_empty()
+            && patch.tmdb.is_none()
         {
             return Ok(None);
         }
         Ok(Some(patch))
+    }
+    fn episodes(
+        &self,
+        patch: &mut Patch,
+        seasons: &Seasons,
+        settings: &Settings,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let Some(series) = patch.tmdb else {
+            return Ok(());
+        };
+        if self.tmdb.is_empty() {
+            return Ok(());
+        }
+        for (&season, items) in seasons {
+            let path = format!("/tv/{series}/season/{season}");
+            let fetch =
+                |language: &str| self.json("TMDB", &path, &[("language", language.into())], cancel);
+            let data = fetch(settings.tmdb_language())?;
+            let Some(entries) = data["episodes"].as_array() else {
+                continue;
+            };
+            let same_order = entries.len() == items.len()
+                && items.iter().all(|i| {
+                    i.index_number
+                        .is_some_and(|n| n > 0 && n as usize <= entries.len())
+                });
+            // Check translated titles for editions with cut or regrouped episodes.
+            let translations = if items.iter().any(|i| !generic_title(&i.name))
+                && (!same_order
+                    || items
+                        .iter()
+                        .filter(|i| !generic_title(&i.name))
+                        .take(4)
+                        .all(|i| {
+                            !entries.iter().any(|e| {
+                                nonempty(&e["name"])
+                                    .is_some_and(|n| normalized(n) == normalized(&i.name))
+                            })
+                        })) {
+                fetch(if settings.language == "es" {
+                    "en-US"
+                } else {
+                    "es-ES"
+                })
+                .unwrap_or_default()
+            } else {
+                Value::Null
+            };
+            let translated = translations["episodes"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            let mapped = std::sync::Arc::make_mut(&mut patch.episodes);
+            let mut confirmed = BTreeMap::new();
+            // Keep a localized episode list consistent with the library's own titles.
+            let local_language = translated
+                .iter()
+                .filter_map(|t| nonempty(&t["name"]))
+                .take(12)
+                .filter(|s| items.iter().any(|i| normalized(&i.name) == normalized(s)))
+                .take(2)
+                .count()
+                >= 2;
+            let episode_info = |ep: &Value| {
+                let mut info = EpisodeInfo::from_tmdb(ep);
+                if (local_language || info.overview.is_none())
+                    && let Some(other) = translated.iter().find(|t| t["id"] == ep["id"])
+                    && let Some(plot) = nonempty(&other["overview"])
+                {
+                    info.overview = Some(plot.to_owned());
+                }
+                info
+            };
+            for item in items {
+                if let Some(ep) = episode_match(item, entries, translated, same_order)
+                    && ep["show_id"].as_u64() == Some(series)
+                    && ep["season_number"].as_u64() == Some(season as u64)
+                {
+                    let mut info = episode_info(ep);
+                    if !generic_title(&item.name) {
+                        let title = normalized(&item.name);
+                        if !same_order && title.chars().count() >= 10 {
+                            info.expanded_name = localized_title(ep, translated)
+                                .find(|s| {
+                                    let full = normalized(s);
+                                    full.len() > title.len() && full.starts_with(&title)
+                                })
+                                .map(str::to_owned);
+                        }
+                        if let (Some(n), Some(remote)) =
+                            (item.index_number, ep["episode_number"].as_u64())
+                        {
+                            confirmed.insert(n, remote);
+                        }
+                    }
+                    mapped.insert(item.id.clone(), info);
+                }
+            }
+            if !same_order {
+                for item in items {
+                    if !mapped.contains_key(&item.id)
+                        && provider(item, "Tmdb").is_none()
+                        && let Some(n) = item.index_number
+                        && let Some(ep) = bounded_match(n, &confirmed, entries)
+                        && ep["show_id"].as_u64() == Some(series)
+                        && ep["season_number"].as_u64() == Some(season as u64)
+                    {
+                        mapped.insert(item.id.clone(), episode_info(ep));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
     /// Cinemeta (Stremio's public catalogue, no account) identifies the title by
     /// IMDb id or an exact name and year; Metahub serves its artwork, up to 4K.
@@ -1267,9 +1674,10 @@ fn anilist_match<'a>(item: &Item, media: &'a [Value]) -> Option<&'a Value> {
 }
 pub fn run(
     items: Vec<Item>,
-    seasons: HashMap<String, Vec<u32>>,
+    mut seasons: HashMap<String, Seasons>,
     settings: Settings,
     cancel: &AtomicBool,
+    tmdb_status: impl FnOnce(String),
     mut received: impl FnMut(Patch),
 ) -> Result<usize, String> {
     let secret = |b: &[u8], provider: Provider| -> Result<String, String> {
@@ -1279,31 +1687,72 @@ pub fn run(
             String::from_utf8(data::protect(b, true)?).map_err(|_| "Autorización no válida.".into())
         }
     };
+    let mut client = metadata_client(&[])?;
+    let mut tmdb = String::new();
+    if settings.active(Provider::Tmdb) {
+        let result = secret(&settings.tmdb, Provider::Tmdb).and_then(|secret| {
+            let token = tmdb_token(&secret)?;
+            verify_tmdb(&mut client, token)?;
+            tmdb = token.to_owned();
+            Ok(())
+        });
+        match result {
+            Ok(()) => tmdb_status("Token verificado por TMDB.".into()),
+            Err(error) => {
+                tmdb_status(error.clone());
+                if !settings
+                    .providers
+                    .iter()
+                    .any(|e| e.provider != Provider::Tmdb && settings.active(e.provider))
+                {
+                    return Err(error);
+                }
+            }
+        }
+    }
     let api = Api {
-        client: reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(12))
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Megalodon/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|_| "No se puede iniciar la búsqueda de fichas.")?,
-        tmdb: secret(&settings.tmdb, Provider::Tmdb)?,
+        client,
+        tmdb,
         fanart: secret(&settings.fanart, Provider::Fanart)?,
         anilist_next: Cell::new(Instant::now()),
         anime_unavailable: Cell::new(false),
         cinemeta_unavailable: Cell::new(false),
     };
     let mut count = 0;
+    let mut pending = Vec::new();
     for item in items {
         if cancel.load(Ordering::Relaxed) {
             return Err("Actualización cancelada.".into());
         }
-        let item_seasons = seasons.get(&item.id).map_or(&[][..], Vec::as_slice);
-        if let Some(patch) = api.enrich(&item, item_seasons, &settings, cancel)? {
+        if let Some(patch) = api.enrich(&item, &settings, cancel)? {
+            if let Some(list) = seasons.remove(&item.id) {
+                pending.push((patch.clone(), list));
+            }
             received(patch);
             count += 1;
         }
     }
+    // Never block the catalogue on dozens of season requests for a single show.
+    for (mut patch, list) in pending {
+        api.episodes(&mut patch, &list, &settings, cancel)?;
+        received(patch);
+    }
     Ok(count)
+}
+
+// Keep original URLs in saved choices. Only the download and its disk key are sized.
+pub fn sized_image(url: &str, width: u32) -> String {
+    let Some(path) = url.strip_prefix("https://image.tmdb.org/t/p/original/") else {
+        return url.to_owned();
+    };
+    let size = match width {
+        0..=342 => "w342",
+        343..=500 => "w500",
+        501..=780 => "w780",
+        781..=1280 => "w1280",
+        _ => return url.to_owned(),
+    };
+    format!("https://image.tmdb.org/t/p/{size}/{path}")
 }
 
 pub fn allowed_image(url: &str) -> bool {
@@ -1313,6 +1762,97 @@ pub fn allowed_image(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_cuts_match_by_translation_and_keep_local_facts() {
+        let entries = vec![
+            serde_json::json!({"id":8,"name":"Other","episode_number":3}),
+            serde_json::json!({"id":9,"name":"The beach","episode_number":5,"runtime":23,
+            "air_date":"2002-05-04","overview":"Remote","vote_average":7.1}),
+        ];
+        let translated = vec![serde_json::json!({"id":9,"name":"¡La playa!"})];
+        let mut ep = Item {
+            name: "La playa".into(),
+            index_number: Some(3),
+            overview: Some("Local".into()),
+            ..Default::default()
+        };
+        assert!(episode_match(&ep, &entries, &[], false).is_none());
+        let matched = episode_match(&ep, &entries, &translated, false).unwrap();
+        assert_eq!(matched["id"], 9);
+        let info = EpisodeInfo::from_tmdb(matched);
+        info.fill(&mut ep);
+        assert_eq!(ep.name, "La playa");
+        assert_eq!(ep.overview.as_deref(), Some("Local"));
+        assert_eq!(ep.production_year, Some(2002));
+        assert_eq!(ep.runtime(), "23 min");
+        assert_eq!(ep.community_rating, Some(7.1));
+        ep.provider_ids.insert("tmdb".into(), "333".into());
+        assert!(episode_match(&ep, &entries, &translated, true).is_none());
+        assert!(bounded_match(3, &BTreeMap::from([(2, 4), (4, 6)]), &entries).is_some());
+        assert!(bounded_match(3, &BTreeMap::from([(2, 4), (4, 7)]), &entries).is_none());
+        assert!(bounded_match(3, &BTreeMap::from([(2, 4)]), &entries).is_none());
+    }
+
+    #[test]
+    fn thumbnail_requests_use_cdn_sizes_only_for_tmdb() {
+        let url = "https://image.tmdb.org/t/p/original/a.jpg";
+        assert!(sized_image(url, 320).ends_with("/w342/a.jpg"));
+        assert!(sized_image(url, 480).ends_with("/w500/a.jpg"));
+        assert_eq!(sized_image(url, 1920), url);
+        let other = "https://static.tvmaze.com/t/p/original/a.jpg";
+        assert_eq!(sized_image(other, 320), other);
+    }
+
+    #[test]
+    fn tmdb_accepts_read_tokens_and_explains_short_keys() {
+        assert_eq!(tmdb_token("  Bearer  abc.def.ghi  "), Ok("abc.def.ghi"));
+        assert_eq!(tmdb_token("abc.def.ghi"), Ok("abc.def.ghi"));
+        assert!(tmdb_token("bad token").is_err());
+        assert!(tmdb_token("").is_err());
+        assert!(tmdb_token(&"a".repeat(32)).unwrap_err().contains("v3"));
+    }
+
+    #[test]
+    fn tmdb_requires_a_positive_authentication_response() {
+        assert!(tmdb_auth_result(200, true).is_ok());
+        assert!(tmdb_auth_result(200, false).is_err());
+        assert!(
+            tmdb_auth_result(401, true)
+                .unwrap_err()
+                .contains("rechazado")
+        );
+        assert!(
+            tmdb_auth_result(429, false)
+                .unwrap_err()
+                .contains("limitado")
+        );
+        assert!(
+            !tmdb_auth_result(503, false)
+                .unwrap_err()
+                .contains("rechazado")
+        );
+    }
+
+    #[test]
+    #[ignore = "Requires explicit MEGALODON_DATA_DIR and TMDB network access"]
+    fn saved_tmdb_access() {
+        assert!(std::env::var_os("MEGALODON_DATA_DIR").is_some());
+        let settings = Settings::load();
+        assert!(settings.active(Provider::Tmdb));
+        let secret = data::protect(&settings.tmdb, true).expect("DPAPI");
+        let token = tmdb_token(std::str::from_utf8(&secret).expect("encoding")).expect("format");
+        let mut client = metadata_client(&[]).expect("client");
+        verify_tmdb(&mut client, token).expect("authentication");
+        let film = client
+            .get(format!("{TMDB_API}/movie/11"))
+            .bearer_auth(token)
+            .send()
+            .ok()
+            .and_then(|r| r.json::<Value>().ok())
+            .expect("movie");
+        assert_eq!(film["id"].as_u64(), Some(11));
+    }
     use serde_json::json;
     #[test]
     fn tvmaze_matches_exact_identity_and_never_a_similarly_named_series() {
@@ -1359,6 +1899,20 @@ mod tests {
         };
         assert!(tvmaze_match(&remake, &[show]).is_none());
     }
+    #[test]
+    fn alternate_movie_titles_require_the_distinctive_subtitle() {
+        assert!(alternate_movie_name("Saga - Un viaje", "Saga 2: Un viaje"));
+        assert!(!alternate_movie_name(
+            "Saga - El regreso",
+            "Saga 2: Un viaje"
+        ));
+        assert!(!alternate_movie_name("Saga - Un viaje", "Saga"));
+        assert!(!alternate_movie_name(
+            "Saga - Un viaje",
+            "Otra saga: Un viaje"
+        ));
+    }
+
     #[test]
     fn matching_rejects_remakes_ambiguity_and_fuzzy_titles() {
         let item = Item {

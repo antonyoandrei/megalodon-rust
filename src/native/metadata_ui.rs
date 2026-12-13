@@ -33,19 +33,32 @@ impl Megalodon {
         self.metadata.busy = true;
         self.metadata.status = "Completando fichas e imágenes…".into();
         let settings = self.metadata.settings.clone();
-        let items = catalog.items.clone();
+        self.metadata.tmdb_status = if settings.active(metadata::Provider::Tmdb) {
+            "Comprobando el acceso a TMDB…".into()
+        } else {
+            String::new()
+        };
+        let mut items = catalog.items.clone();
+        items.sort_by_key(|i| {
+            !self
+                .resume_items
+                .iter()
+                .any(|r| r.id == i.id || r.series_id.as_ref() == Some(&i.id))
+        });
         // Seasons present in the library, so episode pictures are fetched only
         // for what the person actually has.
-        let mut seasons: std::collections::HashMap<String, Vec<u32>> = Default::default();
+        let mut seasons: std::collections::HashMap<String, metadata::Seasons> = Default::default();
         if let Some(files) = &self.files {
             for episode in files.items.iter().filter(|i| i.kind == "Episode") {
                 if let (Some(series), Some(season)) =
                     (&episode.series_id, episode.parent_index_number)
                 {
-                    let list = seasons.entry(series.clone()).or_default();
-                    if !list.contains(&season) {
-                        list.push(season);
-                    }
+                    seasons
+                        .entry(series.clone())
+                        .or_default()
+                        .entry(season)
+                        .or_default()
+                        .push(episode.clone());
                 }
             }
         }
@@ -54,10 +67,20 @@ impl Megalodon {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         self.rt.spawn_blocking(move || {
-            let result = metadata::run(items, seasons, settings, &cancel, |patch| {
-                let _ = tx.send(Message::Metadata(epoch, patch));
-                ctx.request_repaint();
-            });
+            let result = metadata::run(
+                items,
+                seasons,
+                settings,
+                &cancel,
+                |status| {
+                    let _ = tx.send(Message::TmdbStatus(epoch, status));
+                    ctx.request_repaint();
+                },
+                |patch| {
+                    let _ = tx.send(Message::Metadata(epoch, patch));
+                    ctx.request_repaint();
+                },
+            );
             let _ = tx.send(Message::MetadataDone(epoch, result));
             ctx.request_repaint();
         });
@@ -243,7 +266,7 @@ impl Megalodon {
             } else if provider.built_in() {
                 "Incluido · ".to_owned() + provider.summary()
             } else if provider.needs_key() {
-                "Autorizado · ".to_owned() + provider.summary()
+                "Guardada · ".to_owned() + provider.summary()
             } else {
                 "Sin clave · ".to_owned() + provider.summary()
             };
@@ -315,7 +338,7 @@ impl Megalodon {
         );
         ui.add_space(6.0);
         for provider in [metadata::Provider::Tmdb, metadata::Provider::Fanart] {
-            let connected = self.metadata.settings.has_key(provider);
+            let saved = self.metadata.settings.has_key(provider);
             let input = if provider == metadata::Provider::Tmdb {
                 &mut self.metadata.tmdb_input
             } else {
@@ -339,12 +362,18 @@ impl Megalodon {
                 TextEdit::singleline(input)
                     .password(true)
                     .margin(vec2(12.0, 12.0))
-                    .hint_text(if connected {
-                        "Conectado · escribe para cambiarlo"
+                    .hint_text(if saved {
+                        "Autorización guardada · escribe para cambiarla"
                     } else {
                         "Pega aquí la autorización"
                     }),
             );
+            if provider == metadata::Provider::Tmdb
+                && self.metadata.settings.active(provider)
+                && !self.metadata.tmdb_status.is_empty()
+            {
+                ui.label(RichText::new(&self.metadata.tmdb_status).size(13.0));
+            }
             ui.add_space(6.0);
         }
         ui.add_space(6.0);
@@ -395,6 +424,11 @@ impl Megalodon {
                             if value.contains(['\r', '\n']) || value.len() > 4096 {
                                 return Err("La autorización no tiene un formato válido.".into());
                             }
+                            let value = if provider == metadata::Provider::Tmdb {
+                                metadata::tmdb_token(value)?
+                            } else {
+                                value
+                            };
                             *destination = data::protect(value.as_bytes(), false)?;
                             if let Some(entry) = settings
                                 .providers
@@ -561,17 +595,9 @@ impl Megalodon {
         let mut picked: Option<(&str, Option<String>)> = None;
         let mut upload: Option<&str> = None;
         let close = ctl::dialog(ctx, "artwork-picker", "Imágenes", 820.0, |ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} · Megalodon elige la mejor de forma automática; puedes fijar otra.",
-                    item.name
-                ))
-                .size(14.0)
-                .color(muted()),
-            );
-            ui.add_space(14.0);
             let width = ui.available_width();
-            let (track, _) = ui.allocate_exact_size(vec2(width.min(540.0), 44.0), Sense::hover());
+            let (row, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
+            let track = Rect::from_center_size(row.center(), vec2(width.min(540.0), row.height()));
             ui.painter()
                 .rect_filled(track, 13, Color32::from_white_alpha(10));
             let segment = (track.width() - 8.0) / kinds.len() as f32;
@@ -646,7 +672,14 @@ impl Megalodon {
                 tiles.push((
                     Some(metadata::LOCAL_CHOICE.into()),
                     "Original".into(),
-                    "De tu biblioteca".into(),
+                    if item.image_tags.get(kind).is_some_and(|v| v == "recovered")
+                        || (kind == "Backdrop"
+                            && item.backdrop_image_tags.iter().any(|v| v == "recovered"))
+                    {
+                        "De Jellyfin".into()
+                    } else {
+                        "De tu biblioteca".into()
+                    },
                     Some("local".into()),
                 ));
             }
@@ -714,7 +747,11 @@ impl Megalodon {
                             None
                         }
                     }
-                    Some(url) => self.metadata_artwork(ctx, url, 480),
+                    Some(url) => self.metadata_artwork(
+                        ctx,
+                        url,
+                        artwork_width(ctx, tile.width().ceil() as u32),
+                    ),
                     None => None,
                 };
                 if let Some(texture) = texture {
@@ -860,11 +897,11 @@ impl Megalodon {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let slots = self.image_slots.clone();
-        let url = url.to_owned();
+        let decodes = self.image_decodes.clone();
+        let client = self.public_images.clone();
+        let original = url.to_owned();
+        let url = metadata::sized_image(url, width);
         self.rt.spawn(async move {
-            let Ok(_permit) = slots.acquire_owned().await else {
-                return;
-            };
             let cache = data::data_dir()
                 .join("image-cache")
                 .join(sources::stable_id(&url));
@@ -872,26 +909,22 @@ impl Megalodon {
                 let bytes = if let Ok(bytes) = tokio::fs::read(&cache).await {
                     bytes
                 } else {
-                    // This client has NO library or provider credentials. Only the public image CDN is reachable;
-                    // redirects are followed only between allowed image hosts (Metahub serves from a mirror).
-                    let client = reqwest::Client::builder()
-                        .timeout(Duration::from_secs(18))
-                        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                            if attempt.previous().len() < 3
-                                && metadata::allowed_image(attempt.url().as_str())
-                            {
-                                attempt.follow()
-                            } else {
-                                attempt.stop()
-                            }
-                        }))
-                        .build()
+                    let _permit = slots
+                        .acquire_owned()
+                        .await
                         .map_err(|_| "Imagen no disponible")?;
+                    let client = client.ok_or("Imagen no disponible")?;
                     let first = client.get(&url).send().await;
-                    let retry = first
+                    let response = if url != original
+                        && first
+                            .as_ref()
+                            .is_ok_and(|r| matches!(r.status().as_u16(), 400 | 404))
+                    {
+                        client.get(&original).send().await
+                    } else if first
                         .as_ref()
-                        .map_or(true, |r| r.status().is_server_error());
-                    let response = if retry {
+                        .map_or(true, |r| r.status().is_server_error())
+                    {
                         tokio::time::sleep(Duration::from_millis(750)).await;
                         client.get(&url).send().await
                     } else {
@@ -916,6 +949,10 @@ impl Megalodon {
                     let _ = tokio::fs::write(&cache, &bytes).await;
                     bytes
                 };
+                let _decode = decodes
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| "Imagen no disponible")?;
                 tokio::task::spawn_blocking(move || {
                     decode_fit(&bytes, width).inspect_err(|_| {
                         let _ = std::fs::remove_file(&cache);

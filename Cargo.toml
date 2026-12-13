@@ -17,6 +17,7 @@ path = "src/native/setup.rs"
 required-features = ["desktop"]
 
 [features]
+dev-preview = ["desktop"]
 motion-capture = ["desktop"]
 desktop = ["dep:eframe", "dep:image", "dep:libloading", "dep:windows-sys", "dep:zip", "dep:mslnk", "dep:winreg", "dep:mdns-sd", "dep:rust_cast", "dep:roxmltree", "dep:if-addrs", "dep:getrandom", "dep:native-tls", "dep:protobuf", "dep:async-stream", "dep:sha2", "dep:time"]
 

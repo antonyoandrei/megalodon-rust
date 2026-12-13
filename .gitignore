@@ -65,6 +65,7 @@ metadata-api-cache/
 inventories/
 frames/
 art-uploads/
+recovered-art/
 drive/
 *.db
 *.db-wal

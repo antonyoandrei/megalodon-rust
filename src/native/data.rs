@@ -4,6 +4,10 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 
 pub fn data_dir() -> PathBuf {
+    if cfg!(feature = "dev-preview") && !cfg!(test) {
+        return PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
+            .join("MegalodonRust-Dev-Inicio");
+    }
     std::env::var_os("MEGALODON_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -257,6 +261,8 @@ pub struct Preferences {
     pub update_repository: String,
     #[serde(default)]
     pub history: std::collections::HashMap<String, super::history::Watch>,
+    #[serde(default, skip_serializing_if = "std::collections::HashSet::is_empty")]
+    pub hidden_resume: std::collections::HashSet<String>,
     #[serde(default)]
     pub favorites: std::collections::HashMap<String, bool>,
     #[serde(default = "default_local_profile")]

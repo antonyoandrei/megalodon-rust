@@ -55,6 +55,7 @@ enum Message {
     AvatarUploaded(Result<files::LibraryAvatar, String>),
     FrameReady(String, Result<(), String>),
     DriveWrites(Result<(), String>),
+    TmdbStatus(u64, String),
     MetadataDone(u64, Result<usize, String>),
     UpdateChecked(u64, Result<Option<updates::Release>, String>),
     UpdateProgress(u64, u64, u64),
@@ -63,6 +64,7 @@ enum Message {
     Detail(u64, String, Result<(Item, Vec<Item>), String>),
     Image(String, Result<ColorImage, String>),
     Auth(u64, Result<Config, String>),
+    CachedFiles(u64, files::Files),
     Files(u64, Result<files::Files, String>),
     SourceAdded(u64, Result<sources::Source, String>),
     FolderChosen(u64, Option<std::path::PathBuf>),
@@ -112,11 +114,15 @@ struct Megalodon {
     previous: Page,
     detail: Option<Item>,
     requested_detail: String,
+    series_origin: Option<String>,
     episodes: Vec<Item>,
     season: u32,
     episode_page: usize,
     images: HashMap<String, ImageSlot>,
     image_slots: Arc<tokio::sync::Semaphore>,
+    image_decodes: Arc<tokio::sync::Semaphore>,
+    public_images: Option<reqwest::Client>,
+    library_images: Option<reqwest::Client>,
     frame: u64,
     last_open_request_check: Instant,
     brand: TextureHandle,
@@ -132,6 +138,7 @@ struct Megalodon {
     hero_changed: Instant,
     hero_ready_at: Option<Instant>,
     hero_cycle_at: Instant,
+    hero_paused: bool,
     hero_catalog_ids: Vec<String>,
     scene_key: Option<ui::SceneKey>,
     scene: Vec<egui::epaint::ClippedShape>,
@@ -178,6 +185,11 @@ struct Megalodon {
     ended_at: Option<Instant>,
 }
 
+const WINDOW_TITLE: &str = if cfg!(feature = "dev-preview") {
+    "Megalodon DEV"
+} else {
+    "Megalodon"
+};
 fn main() -> eframe::Result {
     if std::env::args().any(|a| a == "--setup-services") {
         let result = services::prepare(&data::data_dir());
@@ -196,7 +208,7 @@ fn main() -> eframe::Result {
                 let _ = data::save_json("open-request.json", path);
             }
             use windows_sys::Win32::UI::WindowsAndMessaging::*;
-            let title: Vec<u16> = "Megalodon".encode_utf16().chain(Some(0)).collect();
+            let title: Vec<u16> = WINDOW_TITLE.encode_utf16().chain(Some(0)).collect();
             unsafe {
                 let window = FindWindowW(std::ptr::null(), title.as_ptr());
                 if !window.is_null() {
@@ -225,7 +237,7 @@ fn main() -> eframe::Result {
     let mut viewport = ViewportBuilder::default()
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([640.0, 480.0])
-        .with_title("Megalodon");
+        .with_title(WINDOW_TITLE);
     if let Some(icon) = icon {
         viewport = viewport.with_icon(icon);
     }
@@ -236,7 +248,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Megalodon",
+        WINDOW_TITLE,
         options,
         Box::new(|cc| Ok(Box::new(Megalodon::new(cc)))),
     )
@@ -335,11 +347,31 @@ impl Megalodon {
             previous: Page::Home,
             detail: None,
             requested_detail: String::new(),
+            series_origin: None,
             episodes: vec![],
             season: 1,
             episode_page: 0,
             images: HashMap::new(),
             image_slots: Arc::new(tokio::sync::Semaphore::new(6)),
+            image_decodes: Arc::new(tokio::sync::Semaphore::new(4)),
+            public_images: reqwest::Client::builder()
+                .timeout(Duration::from_secs(18))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if attempt.previous().len() < 3
+                        && metadata::allowed_image(attempt.url().as_str())
+                    {
+                        attempt.follow()
+                    } else {
+                        attempt.stop()
+                    }
+                }))
+                .build()
+                .ok(),
+            library_images: reqwest::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok(),
             frame: 0,
             last_open_request_check: Instant::now(),
             brand,
@@ -355,6 +387,7 @@ impl Megalodon {
             hero_changed: Instant::now(),
             hero_ready_at: None,
             hero_cycle_at: Instant::now(),
+            hero_paused: false,
             hero_catalog_ids: vec![],
             scene_key: None,
             scene: vec![],
@@ -521,9 +554,24 @@ impl Megalodon {
             ctx.request_repaint();
         });
     }
+    fn focus_origin_episode(&mut self) {
+        if let Some(id) = self.series_origin.take()
+            && let Some((season, page)) = ui::episode_location(&self.episodes, &id)
+        {
+            self.season = season;
+            self.episode_page = page;
+        }
+    }
+
     fn open_detail(&mut self, ctx: &Context, id: &str) {
+        self.series_origin = self
+            .detail
+            .as_ref()
+            .filter(|item| self.page == Page::Detail && item.series_id.as_deref() == Some(id))
+            .map(|item| item.id.clone());
         if self.files.is_some() {
             self.open_file_detail(id);
+            self.focus_origin_episode();
             return;
         }
         let (Some(library), Some(catalog)) = (self.library.clone(), self.catalog.clone()) else {
@@ -715,6 +763,16 @@ impl Megalodon {
                     }
                     let id = patch.id.clone();
                     let patch = patch.with_choices(&self.metadata.choices);
+                    if !patch.episodes.is_empty() {
+                        for episode in self
+                            .detail
+                            .iter_mut()
+                            .chain(&mut self.episodes)
+                            .chain(&mut self.resume_items)
+                        {
+                            patch.apply_episode(episode);
+                        }
+                    }
                     self.metadata.patches.insert(id.clone(), patch);
                     if let Some(mut item) = self
                         .catalog
@@ -744,6 +802,7 @@ impl Megalodon {
                 }
                 Message::AvatarUploaded(result) => self.avatar_uploaded(result),
                 Message::FrameReady(id, result) => {
+                    self.metadata.frame_revision = self.metadata.frame_revision.wrapping_add(1);
                     if result.is_ok() {
                         self.metadata.frames.remove(&id);
                     } else {
@@ -755,6 +814,11 @@ impl Megalodon {
                         Ok(()) => "Listo: Megalodon ya puede guardar imágenes en tu Drive.".into(),
                         Err(e) => e,
                     };
+                }
+                Message::TmdbStatus(epoch, status) => {
+                    if epoch == self.session_epoch {
+                        self.metadata.tmdb_status = status;
+                    }
                 }
                 Message::MetadataDone(epoch, result) => {
                     if epoch != self.session_epoch {
@@ -801,6 +865,9 @@ impl Megalodon {
                         Ok(count) => format!("Consulta terminada · {count} fichas completadas."),
                         Err(e) => e,
                     };
+                    if std::mem::take(&mut self.metadata.refresh_pending) {
+                        self.start_metadata(ctx);
+                    }
                 }
                 Message::UpdateChecked(request, result) => {
                     if request != self.updates.request {
@@ -831,6 +898,14 @@ impl Megalodon {
                         Err(e) => self.updates.error = Some(e),
                     }
                 }
+                Message::CachedFiles(epoch, files) => {
+                    if epoch == self.session_epoch {
+                        self.files = Some(Arc::new(files));
+                        self.refresh_files(ctx);
+                        // Start showing saved artwork while Drive refreshes its inventory.
+                        self.start_metadata(ctx);
+                    }
+                }
                 Message::Files(epoch, result) => {
                     if epoch != self.session_epoch {
                         continue;
@@ -846,13 +921,37 @@ impl Megalodon {
                             if let Err(e) = self.save_preferences() {
                                 self.error = Some(e);
                             }
+                            if self
+                                .files
+                                .as_ref()
+                                .is_some_and(|old| old.art_revision != files.art_revision)
+                            {
+                                self.images.clear();
+                            }
+                            let changed = self.files.as_ref().is_none_or(|old| {
+                                old.art_revision != files.art_revision
+                                    || old.media.len() != files.media.len()
+                                    || old.media.keys().any(|id| !files.media.contains_key(id))
+                            });
                             self.files = Some(Arc::new(files));
                             self.refresh_files(ctx);
-                            self.start_metadata(ctx);
+                            if changed {
+                                if self.metadata.busy {
+                                    self.metadata.refresh_pending = true;
+                                } else {
+                                    self.start_metadata(ctx);
+                                }
+                            }
                         }
                         Err(e) => {
-                            self.error = Some(e);
-                            self.page = Page::Settings;
+                            if self.files.is_some() {
+                                self.error =
+                                    Some(format!("Mostrando la última biblioteca guardada. {e}"));
+                                self.start_metadata(ctx);
+                            } else {
+                                self.error = Some(e);
+                                self.page = Page::Settings;
+                            }
                         }
                     }
                 }
@@ -985,6 +1084,7 @@ impl Megalodon {
                                 .unwrap_or(0);
                             self.detail = Some(item);
                             self.episodes = episodes;
+                            self.focus_origin_episode();
                         }
                         Err(e) => self.error = Some(e),
                     }
@@ -1065,8 +1165,30 @@ impl Megalodon {
             .get(&item.id)
             .and_then(|p| p.images.get(kind))
             .or_else(|| {
-                // Episodes without their own thumbnail use the series artwork.
-                // A supplied episode still always keeps its own frame.
+                // Prefer a verified TMDB still to an older episode thumbnail, unless
+                // the viewer explicitly chose the library image. Drive still wins.
+                if item.kind == "Episode"
+                    && kind == "Primary"
+                    && item.image_tags.get(kind).is_some_and(|s| s == "recovered")
+                {
+                    if self
+                        .metadata
+                        .choices
+                        .get(&item.id)
+                        .and_then(|c| c.get(kind))
+                        .is_some_and(|v| v == metadata::LOCAL_CHOICE)
+                    {
+                        return None;
+                    }
+                    return self
+                        .metadata
+                        .patches
+                        .get(item.series_id.as_ref()?)?
+                        .episodes
+                        .get(&item.id)?
+                        .still
+                        .as_ref();
+                }
                 if item.kind != "Episode"
                     || kind == "Logo"
                     || item.image_tags.contains_key(kind)
@@ -1076,10 +1198,10 @@ impl Megalodon {
                 }
                 let series = self.metadata.patches.get(item.series_id.as_ref()?)?;
                 // The episode's own TMDB picture first, then the series art.
-                let still = item
-                    .parent_index_number
-                    .zip(item.index_number)
-                    .and_then(|(s, e)| series.episode_stills.get(&format!("S{s}E{e}")));
+                let still = series
+                    .episodes
+                    .get(&item.id)
+                    .and_then(|info| info.still.as_ref());
                 still
                     .filter(|_| kind == "Primary")
                     .or_else(|| series.images.get("Backdrop"))
@@ -1193,25 +1315,18 @@ fn artwork_width(ctx: &Context, logical: u32) -> u32 {
 /// Decodes and, when the source is far larger than its use, downsamples with
 /// a high-quality filter before upload (less memory, crisper result).
 fn decode_fit(bytes: &[u8], max_width: u32) -> Result<ColorImage, String> {
-    let image = decode_image(bytes)?;
-    let max = max_width.clamp(160, 3840) as usize;
-    if image.width() <= max * 5 / 4 {
-        return Ok(image);
+    let rgba = decode_rgba(bytes)?;
+    let max = max_width.clamp(160, 3840);
+    if rgba.width() <= max * 5 / 4 {
+        return Ok(ColorImage::from_rgba_unmultiplied(
+            [rgba.width() as usize, rgba.height() as usize],
+            &rgba,
+        ));
     }
-    let height = (image.height() as f32 * max as f32 / image.width() as f32).round() as u32;
-    let rgba = image::RgbaImage::from_raw(
-        image.width() as u32,
-        image.height() as u32,
-        image
-            .pixels
-            .iter()
-            .flat_map(|p| p.to_srgba_unmultiplied())
-            .collect(),
-    )
-    .ok_or("No se pudo decodificar la imagen")?;
+    let height = (rgba.height() as f32 * max as f32 / rgba.width() as f32).round() as u32;
     let resized = image::imageops::resize(
         &rgba,
-        max as u32,
+        max,
         height.max(1),
         image::imageops::FilterType::Lanczos3,
     );
@@ -1221,7 +1336,7 @@ fn decode_fit(bytes: &[u8], max_width: u32) -> Result<ColorImage, String> {
     ))
 }
 
-fn decode_image(bytes: &[u8]) -> Result<ColorImage, String> {
+fn decode_rgba(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| "Formato de imagen no válido")?;
@@ -1234,6 +1349,11 @@ fn decode_image(bytes: &[u8]) -> Result<ColorImage, String> {
         .decode()
         .map_err(|_| "No se pudo decodificar la imagen")?
         .into_rgba8();
+    Ok(image)
+}
+
+fn decode_image(bytes: &[u8]) -> Result<ColorImage, String> {
+    let image = decode_rgba(bytes)?;
     Ok(ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],
         &image,

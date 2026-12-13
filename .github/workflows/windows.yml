@@ -17,9 +17,7 @@ jobs:
     env:
       MEGALODON_UPDATE_REPO: ${{ github.repository }}
       MEGALODON_BUILD_COMMIT: ${{ github.sha }}
-      # Optional project keys, from repository secrets (empty when not set).
-      MEGALODON_TMDB_TOKEN: ${{ secrets.MEGALODON_TMDB_TOKEN }}
-      MEGALODON_FANART_KEY: ${{ secrets.MEGALODON_FANART_KEY }}
+      # Public builds use provider credentials configured at runtime only.
     permissions:
       contents: write
     defaults:

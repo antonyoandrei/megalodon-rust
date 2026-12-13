@@ -150,6 +150,32 @@ fn apply_profile_state(item: &mut Item, preferences: &data::Preferences, scope: 
         .is_favorite = preferences.favorites.get(&key).copied().unwrap_or(false);
 }
 impl Megalodon {
+    pub(super) fn visible_resume(&self) -> Vec<Item> {
+        let scope = self.profile_key(&self.preferences.local_profile);
+        self.resume_items
+            .iter()
+            .filter(|item| {
+                !self
+                    .preferences
+                    .hidden_resume
+                    .contains(&format!("{scope}|{}", item.id))
+            })
+            .cloned()
+            .collect()
+    }
+    pub(super) fn hide_resume(&mut self, item: &Item) {
+        let key = format!(
+            "{}|{}",
+            self.profile_key(&self.preferences.local_profile),
+            item.id
+        );
+        if self.preferences.hidden_resume.insert(key.clone())
+            && let Err(e) = self.save_preferences()
+        {
+            self.preferences.hidden_resume.remove(&key);
+            self.error = Some(e);
+        }
+    }
     pub(super) fn record_watch(&mut self, item: Item, position: f64, duration: f64, ended: bool) {
         if self.no_report || item.id.is_empty() {
             return;
@@ -163,6 +189,7 @@ impl Megalodon {
             item.id
         );
         let watch = Watch::new(item, position, duration, ended);
+        self.preferences.hidden_resume.remove(&key);
         self.preferences.positions.remove(&key);
         self.update_item(&watch.item);
         self.resume_items.retain(|i| i.id != watch.item.id);
@@ -189,6 +216,13 @@ impl Megalodon {
         }
     }
     pub(super) fn local_state(&self, item: &mut Item) {
+        if let Some(parent) = item
+            .series_id
+            .as_ref()
+            .and_then(|id| self.metadata.patches.get(id))
+        {
+            parent.apply_episode(item);
+        }
         if let Some(patch) = self.metadata.patches.get(&item.id) {
             patch.apply(item);
         }
@@ -340,6 +374,26 @@ mod tests {
             item.user_data.as_ref().unwrap().playback_position_ticks,
             422_500_000
         );
+    }
+    #[test]
+    fn hidden_titles_keep_progress_and_are_scoped_to_one_profile_and_library() {
+        let mut prefs: data::Preferences = serde_json::from_str("{}").unwrap();
+        let key = "drive|alice|film";
+        let mut film = Item {
+            id: "film".into(),
+            ..Default::default()
+        };
+        prefs
+            .history
+            .insert(key.into(), Watch::new(film.clone(), 42.0, 3600.0, false));
+        prefs.hidden_resume.insert(key.into());
+        let saved = serde_json::to_vec(&prefs).unwrap();
+        let restored: data::Preferences = serde_json::from_slice(&saved).unwrap();
+        assert!(restored.hidden_resume.contains(key));
+        assert!(!restored.hidden_resume.contains("drive|bob|film"));
+        assert!(!restored.hidden_resume.contains("folder|alice|film"));
+        apply_profile_state(&mut film, &restored, "drive|alice");
+        assert_eq!(film.user_data.unwrap().playback_position_ticks, 420_000_000);
     }
     #[test]
     fn finished_titles_leave_resume_and_unknown_lengths_stay_resumable() {

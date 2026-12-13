@@ -131,6 +131,7 @@ pub fn focus() -> Color32 {
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    More,
     Play,
     Pause,
     Back,
@@ -210,6 +211,11 @@ pub fn icon(p: &Painter, rect: Rect, kind: Icon, color: Color32) {
                 (-9.0, -5.0),
                 (9.0, -5.0),
             ]);
+        }
+        Icon::More => {
+            for x in [-7.0, 0.0, 7.0] {
+                p.circle_filled(pt(x, 0.0), 2.0 * s, color);
+            }
         }
         Icon::Server => {
             for y in [-5.0, 5.0] {

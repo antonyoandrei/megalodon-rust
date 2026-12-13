@@ -102,14 +102,14 @@ Requisitos: Rust estable, Windows 10/11 x64, Python 3 y el compilador de recurso
 .\package.ps1                        # instalador y portable en dist/
 ```
 
-Claves opcionales del proyecto (TMDB, fanart.tv): créalas en `.local/providers.env` (ignorado por git) o como variables de entorno al compilar:
+Configura TMDB y fanart.tv en los ajustes de la aplicación. Solo para compilaciones privadas puedes definir estas variables de entorno o guardarlas en `.local/providers.env` (ignorado por Git).
 
 ```
 MEGALODON_TMDB_TOKEN=...
 MEGALODON_FANART_KEY=...
 ```
 
-En GitHub Actions, añádelas como *repository secrets* con esos mismos nombres. Nunca las subas al repositorio.
+Las claves de compilación se pueden extraer del ejecutable. Evita distribuir esos binarios. El flujo de publicación de GitHub Actions compila sin claves de proveedores.
 
 Más detalle: [escritorio](docs/DESKTOP.md), [conexiones](docs/CONNECTIONS.md), [distribución](docs/DISTRIBUTION.md), [terceros](docs/THIRD-PARTY.md).
 

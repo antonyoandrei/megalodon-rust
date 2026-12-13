@@ -41,8 +41,8 @@ fn rail_columns(usable: f32, poster: bool) -> f32 {
 /// Tall enough on large screens that a 16:9 backdrop is not reduced to a thin
 /// band (about 2.4:1 at most), while rows stay close on laptops.
 fn hero_height(viewport: f32, width: f32) -> f32 {
-    (viewport * 0.68).clamp(
-        if width < 740.0 { 540.0 } else { 490.0 },
+    (viewport * 0.57).clamp(
+        if width < 860.0 { 466.0 } else { 410.0 },
         (width / 2.4).max(620.0),
     )
 }
@@ -57,11 +57,12 @@ fn has_wide_art(item: &Item) -> bool {
 }
 /// Newest titles with panoramic art lead. Poster-only titles are used only when
 /// the library has no panoramic art at all, so one composition holds per rotation.
-fn featured_items(latest: &[Item]) -> Vec<Item> {
+fn featured_items(latest: &[&Item]) -> Vec<Item> {
     let wide: Vec<_> = latest
         .iter()
         .filter(|i| has_wide_art(i))
         .take(4)
+        .copied()
         .cloned()
         .collect();
     if !wide.is_empty() {
@@ -71,6 +72,7 @@ fn featured_items(latest: &[Item]) -> Vec<Item> {
         .iter()
         .filter(|i| i.image_tags.contains_key("Primary"))
         .take(4)
+        .copied()
         .cloned()
         .collect()
 }
@@ -117,6 +119,48 @@ pub(super) fn ambient_image(image: &ColorImage) -> Option<ColorImage> {
 
 /// Cards name the title; artwork already says what it is. Only episodes need
 /// a second line, so a resumed chapter is identifiable.
+fn featured_action(item: &Item, resume: &[Item]) -> (String, Option<String>) {
+    if item.kind == "Series" {
+        if let Some(ep) = resume
+            .iter()
+            .find(|e| e.series_id.as_deref() == Some(&item.id))
+        {
+            let code = match (ep.parent_index_number, ep.index_number) {
+                (Some(0), Some(n)) => format!(" · Especial {n}"),
+                (Some(s), Some(n)) => format!(" T{s} · E{n}"),
+                _ => String::new(),
+            };
+            let verb = if history::resumable(ep) {
+                "Continuar"
+            } else {
+                "Siguiente"
+            };
+            return (format!("▶ {verb}{code}"), Some(ep.id.clone()));
+        }
+        return ("Ver episodios".into(), None);
+    }
+    let label = if history::resumable(item) {
+        "▶ Continuar"
+    } else {
+        "▶ Reproducir"
+    };
+    (label.into(), Some(item.id.clone()))
+}
+
+fn remaining(item: &Item) -> Option<String> {
+    let pos = item.user_data.as_ref()?.playback_position_ticks;
+    let total = item.run_time_ticks?;
+    if pos == 0 || pos >= total {
+        return None;
+    }
+    let minutes = (total - pos).div_ceil(600_000_000);
+    Some(if minutes >= 60 {
+        format!("{} h {:02} min", minutes / 60, minutes % 60)
+    } else {
+        format!("{minutes} min")
+    })
+}
+
 fn card_copy(item: &Item) -> (&str, String) {
     if item.kind != "Episode" {
         return (&item.name, String::new());
@@ -381,9 +425,120 @@ pub(super) fn time_label(value: f64) -> String {
     }
 }
 
+const EPISODES_PER_PAGE: usize = 24;
+
+pub(super) fn episode_location(episodes: &[Item], id: &str) -> Option<(u32, usize)> {
+    let season = episodes
+        .iter()
+        .find(|e| e.id == id)?
+        .parent_index_number
+        .unwrap_or(0);
+    let offset = episodes
+        .iter()
+        .filter(|e| e.parent_index_number.unwrap_or(0) == season)
+        .position(|e| e.id == id)?;
+    Some((season, offset / EPISODES_PER_PAGE))
+}
+
+fn detail_facts(item: &Item, episodes: &[Item]) -> String {
+    let date = item
+        .premiere_date
+        .as_deref()
+        .and_then(|d| d.get(..10))
+        .and_then(|d| {
+            let mut parts = d.split('-');
+            let year = parts.next()?.parse::<u32>().ok()?;
+            let month = parts.next()?.parse::<u32>().ok()?;
+            let day = parts.next()?.parse::<u32>().ok()?;
+            ((1..=12).contains(&month) && (1..=31).contains(&day))
+                .then(|| format!("{day:02}/{month:02}/{year}"))
+        })
+        .unwrap_or_else(|| item.year());
+    let mut facts = vec![item.label().to_owned(), date];
+    if item.kind == "Series" {
+        let seasons = episodes
+            .iter()
+            .filter_map(|e| e.parent_index_number)
+            .filter(|s| *s > 0)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        if seasons > 0 {
+            facts.push(if seasons == 1 {
+                "1 temporada".into()
+            } else {
+                format!("{seasons} temporadas")
+            });
+        }
+        if !episodes.is_empty() {
+            facts.push(if episodes.len() == 1 {
+                "1 episodio".into()
+            } else {
+                format!("{} episodios", episodes.len())
+            });
+        }
+    } else {
+        facts.push(item.runtime());
+    }
+    if let Some(rating) = item.community_rating.filter(|v| *v > 0. && *v <= 10.) {
+        facts.push(format!("★ {rating:.1}"));
+    }
+    if let Some(rating) = &item.official_rating {
+        facts.push(rating.clone());
+    }
+    facts.retain(|s| !s.trim().is_empty());
+    facts.join("   ·   ")
+}
+
+fn episode_heading(item: &Item) -> String {
+    let mut parts = Vec::new();
+    if let Some(show) = item.series_name.as_deref().filter(|s| !s.is_empty()) {
+        parts.push(show.to_owned());
+    }
+    if let Some(s) = item.parent_index_number {
+        parts.push(if s == 0 {
+            "Especiales".into()
+        } else {
+            format!("Temporada {s}")
+        });
+    }
+    if let Some(n) = item.index_number {
+        parts.push(format!("Episodio {n}"));
+    }
+    parts.join("  ·  ")
+}
+
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+    #[test]
+    fn link_to_series_selects_the_exact_season_and_page() {
+        let mut list = vec![Item {
+            id: "other".into(),
+            parent_index_number: Some(1),
+            ..Default::default()
+        }];
+        list.extend((1..=57).map(|n| Item {
+            id: n.to_string(),
+            parent_index_number: Some(3),
+            index_number: Some(n),
+            ..Default::default()
+        }));
+        assert_eq!(episode_location(&list, "57"), Some((3, 2)));
+        assert_eq!(episode_location(&list, "24"), Some((3, 0)));
+        assert_eq!(episode_location(&list, "missing"), None);
+        assert!(
+            detail_facts(
+                &Item {
+                    kind: "Series".into(),
+                    ..Default::default()
+                },
+                &list
+            )
+            .contains("2 temporadas")
+        );
+        assert_eq!(episode_heading(&list[1]), "Temporada 3  ·  Episodio 1");
+    }
+
     #[test]
     fn resume_cards_identify_real_episodes_without_inventing_missing_numbers() {
         let mut episode: Item = serde_json::from_value(serde_json::json!({
@@ -401,6 +556,36 @@ mod layout_tests {
         episode.index_number = None;
         episode.series_name = None;
         assert_eq!(card_copy(&episode), ("El comienzo", String::new()));
+    }
+    #[test]
+    fn resume_actions_follow_the_right_series_and_require_real_times() {
+        let series = Item {
+            id: "show".into(),
+            kind: "Series".into(),
+            ..Default::default()
+        };
+        let mut ep = Item {
+            id: "ep".into(),
+            series_id: Some("other".into()),
+            kind: "Episode".into(),
+            parent_index_number: Some(2),
+            index_number: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(featured_action(&series, std::slice::from_ref(&ep)).1, None);
+        ep.series_id = Some(series.id.clone());
+        assert_eq!(remaining(&ep), None);
+        assert!(
+            featured_action(&series, std::slice::from_ref(&ep))
+                .0
+                .contains("Siguiente")
+        );
+        let watch = history::Watch::new(ep, 60., 661., false);
+        assert_eq!(remaining(&watch.item).as_deref(), Some("11 min"));
+        assert_eq!(
+            featured_action(&series, &[watch.item]),
+            ("▶ Continuar T2 · E5".into(), Some("ep".into()))
+        );
     }
     #[test]
     fn cards_name_titles_without_year_or_kind() {
@@ -423,16 +608,19 @@ mod layout_tests {
             }
             serde_json::from_value(value).unwrap()
         };
-        let latest = vec![
+        let latest = [
             item("a", false),
             item("b", true),
             item("c", false),
             item("d", true),
         ];
-        let ids: Vec<_> = featured_items(&latest).into_iter().map(|i| i.id).collect();
+        let ids: Vec<_> = featured_items(&latest.iter().collect::<Vec<_>>())
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
         assert_eq!(ids, ["b", "d"]);
-        let posters = vec![item("a", false), item("c", false)];
-        assert_eq!(featured_items(&posters).len(), 2);
+        let posters = [item("a", false), item("c", false)];
+        assert_eq!(featured_items(&posters.iter().collect::<Vec<_>>()).len(), 2);
         assert!(panoramic(vec2(1900.0, 400.0)));
         assert!(panoramic(vec2(1920.0, 1080.0)));
         assert!(!panoramic(vec2(1000.0, 1500.0)));
@@ -906,7 +1094,7 @@ impl Megalodon {
                     true,
                 );
                 let cover = ctl::motion(ctx, Id::new("header-cover"), scroll_top > 16.0, 0.16);
-                let backing = cinema().gamma_multiply(cover);
+                let backing = cinema().gamma_multiply(0.86 * cover);
                 ui.painter().rect_filled(
                     Rect::from_min_size(Pos2::ZERO, vec2(width, 76.0)),
                     0,
@@ -960,17 +1148,18 @@ impl Megalodon {
                     );
                     let selected =
                         self.page == page || (self.page == Page::Detail && self.previous == page);
-                    let response = ctl::button(
-                        ui,
-                        r,
-                        label,
-                        None,
-                        if selected {
-                            ButtonStyle::Primary
-                        } else {
-                            ButtonStyle::Quiet
-                        },
-                    );
+                    let response = ctl::button(ui, r, label, None, ButtonStyle::Quiet);
+                    response.widget_info(|| {
+                        WidgetInfo::selected(WidgetType::Button, true, selected, label)
+                    });
+                    let strength = ctl::motion(ctx, response.id.with("active-tab"), selected, 0.15);
+                    if strength > 0.0 {
+                        ui.painter().rect_filled(
+                            Rect::from_center_size(r.center_bottom() - vec2(0., 3.), vec2(26., 3.)),
+                            2,
+                            focus().gamma_multiply(strength),
+                        );
+                    }
                     if response.clicked() {
                         self.page = page;
                         self.avatar_picker = false;
@@ -1062,7 +1251,7 @@ impl Megalodon {
             });
             return;
         }
-        let mut latest = catalog.items.clone();
+        let mut latest: Vec<_> = catalog.items.iter().collect();
         latest.sort_by(|a, b| {
             b.date_created
                 .cmp(&a.date_created)
@@ -1089,7 +1278,7 @@ impl Megalodon {
             });
             ui.add_space(16.0);
         }
-        let resume = self.resume_items.clone();
+        let resume = self.visible_resume();
         if !resume.is_empty() {
             self.rail(ui, "Seguir viendo", &resume, false, Page::Favorites);
         }
@@ -1136,15 +1325,14 @@ impl Megalodon {
     }
     fn hero_ui(&mut self, ui: &mut Ui, featured: &[Item]) {
         let width = ui.available_width();
-        let stacked = width < 740.0;
+        let stacked = width < 860.0;
         let controls_offset = if stacked { 56.0 } else { 0.0 };
         // Keep one height and one full-width composition throughout the rotation.
         // Poster-only libraries get a slightly shorter stage with the poster's own
         // colour field behind it, never a narrow centred block or an enlarged poster.
         let portrait_collection = featured.iter().all(|item| !has_wide_art(item));
         let height = if portrait_collection {
-            (ui.ctx().content_rect().height() * 0.62)
-                .clamp(if stacked { 500.0 } else { 460.0 }, 560.0)
+            hero_height(ui.ctx().content_rect().height(), width).min(560.0)
         } else {
             hero_height(ui.ctx().content_rect().height(), width)
         };
@@ -1158,7 +1346,9 @@ impl Megalodon {
                     .is_some_and(|p| rect.contains(p) && p.y > rect.bottom() - 100.0)
         });
         if self.busy
+            || Popup::is_any_open(ui.ctx())
             || interacting
+            || self.hero_paused
             || self.preferences.reduced_motion
             || rect.bottom() < ui.clip_rect().top() + 180.0
         {
@@ -1280,7 +1470,7 @@ impl Megalodon {
         } else if texture.is_none() {
             self.placeholder(ui, &current, current.art_kind(), 1920, rect, 0);
         }
-        let left = Rect::from_min_size(rect.min, vec2(rect.width() * 0.83, rect.height()));
+        let left = Rect::from_min_size(rect.min, vec2(rect.width() * 0.77, rect.height()));
         gradient(
             ui.painter(),
             left,
@@ -1291,7 +1481,7 @@ impl Megalodon {
         gradient(
             ui.painter(),
             Rect::from_min_max(
-                pos2(rect.left(), rect.top() + height * 0.5),
+                pos2(rect.left(), rect.top() + height * 0.61),
                 rect.right_bottom(),
             ),
             Color32::TRANSPARENT,
@@ -1335,8 +1525,8 @@ impl Megalodon {
         if let Some((texture, false)) = &texture {
             paint_poster(ui, texture, artwork_alpha);
         }
-        let content_width = (width * 0.47).clamp(310.0, 530.0);
-        let copy_rect = Rect::from_min_size(
+        let content_width = (width * 0.47).clamp(310.0, 560.0);
+        let mut copy_rect = Rect::from_min_size(
             pos2(
                 rect.left() + gutter,
                 rect.bottom() - 326.0 - controls_offset,
@@ -1355,9 +1545,17 @@ impl Megalodon {
                 },
             )
         };
+        if copy_item
+            .overview
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            copy_rect = copy_rect.translate(vec2(0., 62.));
+        }
         if let Some(logo) = self.artwork(ui.ctx(), copy_item, "Logo", 800) {
             let size = logo.size_vec2();
-            let scale = (content_width / size.x).min(120.0 / size.y);
+            let logo_h = (height - controls_offset - 292.0).clamp(112.0, 152.0);
+            let scale = (content_width / size.x).min(logo_h / size.y);
             let r = Rect::from_min_size(
                 copy_rect.min + vec2(0.0, 120.0 - size.y * scale),
                 size * scale,
@@ -1407,7 +1605,16 @@ impl Megalodon {
                 .community_rating
                 .map_or(String::new(), |r| format!("★ {r:.1}")),
             copy_item.year(),
-            copy_item.runtime(),
+            remaining(copy_item).map_or_else(
+                || copy_item.runtime(),
+                |t| {
+                    if t == "1 min" {
+                        "1 min restante".into()
+                    } else {
+                        format!("{t} restantes")
+                    }
+                },
+            ),
         ]
         .into_iter()
         .filter(|part| !part.trim().is_empty())
@@ -1433,40 +1640,73 @@ impl Megalodon {
             overview,
             text_color().gamma_multiply(alpha),
         );
-        let action_item = copy_item.clone();
+        // Keep both the label and its target tied to the visible title during a dissolve.
+        let (play_label, target) = featured_action(copy_item, &self.resume_items);
+        let button_width = (ui
+            .painter()
+            .layout_no_wrap(
+                play_label.trim_start_matches('▶').trim().into(),
+                FontId::proportional(15.0),
+                text_color(),
+            )
+            .size()
+            .x
+            + 64.0)
+            .max(162.0);
         let button = Rect::from_min_size(
             pos2(rect.left() + gutter, rect.bottom() - 74.0 - controls_offset),
-            vec2(172.0, 48.0),
+            vec2(button_width, 48.0),
         );
-        if action(
-            ui,
-            button,
-            if action_item.kind == "Series" {
-                "Ver episodios"
+        let play = action(ui, button, &play_label, true);
+        let info = target.is_some().then(|| {
+            action(
+                ui,
+                Rect::from_min_size(button.right_top() + vec2(12., 0.), vec2(158., 48.)),
+                "Más información",
+                false,
+            )
+        });
+        if play.clicked() {
+            if let Some(id) = target {
+                self.play(ui.ctx(), &id, true);
             } else {
-                "▶  Reproducir"
-            },
-            true,
-        )
-        .clicked()
-        {
-            if action_item.kind == "Series" {
-                self.open_detail(ui.ctx(), &action_item.id);
-            } else {
-                self.play(ui.ctx(), &action_item.id, true);
+                self.open_detail(ui.ctx(), &copy_item.id);
             }
         }
-        if action(
-            ui,
-            button.translate(vec2(188.0, 0.0)),
-            "Más información",
-            false,
-        )
-        .clicked()
-        {
-            self.open_detail(ui.ctx(), &action_item.id);
+        if info.as_ref().is_some_and(Response::clicked) {
+            self.open_detail(ui.ctx(), &copy_item.id);
         }
-        let thumb_width = if width < 900.0 { 52.0 } else { 76.0 };
+        if play.has_focus()
+            || play.hovered()
+            || info.as_ref().is_some_and(|r| r.has_focus() || r.hovered())
+        {
+            self.hero_cycle_at = Instant::now();
+        }
+        let thumb_width = if width < 1020.0 { 52.0 } else { 76.0 };
+        if featured.len() > 1 && !self.preferences.reduced_motion {
+            let x = if stacked {
+                rect.left() + gutter + featured.len() as f32 * (thumb_width + 10.) + 6.
+            } else {
+                rect.right() - gutter - featured.len() as f32 * (thumb_width + 10.) - 56.
+            };
+            let (icon, label) = if self.hero_paused {
+                (Icon::Play, "Reanudar destacados")
+            } else {
+                (Icon::Pause, "Pausar destacados")
+            };
+            let pause = ctl::icon_button(
+                ui,
+                Rect::from_min_size(pos2(x, rect.bottom() - 69.), Vec2::splat(44.)),
+                icon,
+                label,
+                false,
+            )
+            .on_hover_text(label);
+            if pause.clicked() {
+                self.hero_paused = !self.hero_paused;
+                self.hero_cycle_at = Instant::now();
+            }
+        }
         for (index, item) in featured.iter().enumerate() {
             let r = Rect::from_min_size(
                 pos2(
@@ -1532,6 +1772,9 @@ impl Megalodon {
                     Stroke::new(2.0_f32, focus()),
                     StrokeKind::Outside,
                 );
+            }
+            if response.has_focus() {
+                self.hero_cycle_at = Instant::now();
             }
             if response.clicked() {
                 self.hero_cycle_at = Instant::now();
@@ -1665,11 +1908,9 @@ impl Megalodon {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 20.0;
                     ui.add_space(gutter);
-                    self.metadata.preview_frames = label == "Seguir viendo";
                     for item in items.iter().take(50) {
-                        self.card(ui, item, card_width, poster);
+                        self.card(ui, item, card_width, poster, label);
                     }
-                    self.metadata.preview_frames = false;
                     ui.add_space(gutter);
                 });
             });
@@ -1703,26 +1944,28 @@ impl Megalodon {
         }
         ui.add_space(20.0);
     }
-    fn card(&mut self, ui: &mut Ui, item: &Item, width: f32, poster: bool) {
+    fn card(&mut self, ui: &mut Ui, item: &Item, width: f32, poster: bool, row: &str) {
         let height = if poster {
             width * 1.5
         } else {
             width * 9.0 / 16.0
         };
+        let resume = row == "Seguir viendo";
+        let copy_width = if resume { width - 46.0 } else { width };
         let (title, metadata) = card_copy(item);
         let title_galley = paragraph(
             ui,
             title,
-            width,
-            15.0,
+            copy_width,
+            if resume { 17.0 } else { 15.0 },
             text_color(),
             if poster { 2 } else { 1 },
         );
         let metadata_galley = paragraph(
             ui,
             &metadata,
-            width,
-            13.0,
+            copy_width,
+            if resume { 14.0 } else { 13.0 },
             muted(),
             if !poster && item.kind == "Episode" {
                 2
@@ -1740,15 +1983,31 @@ impl Megalodon {
         } else {
             height + 38.0 + metadata_galley.size().y
         };
-        let hit = Rect::from_min_size(rect.min, vec2(width, text_bottom + 4.0));
+        let hit = Rect::from_min_size(
+            rect.min,
+            vec2(
+                width,
+                if resume {
+                    height + 5.
+                } else {
+                    text_bottom + 4.0
+                },
+            ),
+        );
+        let menu_was_open = Popup::is_any_open(ui.ctx());
         let response = ui
-            .interact(hit, ui.id().with(("card", &item.id)), Sense::click())
+            .interact(hit, ui.id().with(("card", row, &item.id)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| {
             WidgetInfo::labeled(
                 WidgetType::Button,
                 true,
-                if metadata.is_empty() {
+                if resume {
+                    let time = remaining(item)
+                        .map(|s| format!(", quedan {s}"))
+                        .unwrap_or_default();
+                    format!("Reproducir {title} {metadata}{time}")
+                } else if metadata.is_empty() {
                     title.to_owned()
                 } else {
                     format!("{title}, {metadata}")
@@ -1760,51 +2019,129 @@ impl Megalodon {
                 ui.ctx(),
                 response.id.with("art-hover"),
                 response.hovered() || response.has_focus(),
-                0.18,
+                0.15,
             );
+            let lift = if resume || ctl::reduced(ui.ctx()) {
+                0.0
+            } else {
+                hover * 3.0
+            };
             let image_rect =
-                Rect::from_min_size(rect.min + vec2(0.0, 4.0 - hover * 3.0), vec2(width, height));
+                Rect::from_min_size(rect.min + vec2(0.0, 4.0 - lift), vec2(width, height));
             let kind = if poster { "Primary" } else { item.art_kind() };
-            if let Some(texture) =
-                self.artwork(ui.ctx(), item, kind, if poster { 400 } else { 720 })
-            {
+            if let Some(texture) = self.artwork(ui.ctx(), item, kind, width.ceil() as u32) {
                 let alpha = self.image_alpha(ui.ctx(), &texture);
                 if alpha < 1.0 {
                     skeleton(ui, image_rect, 12, false);
                 }
                 image_cover(ui, &texture, image_rect, 12, alpha);
             } else {
-                self.placeholder(
-                    ui,
-                    item,
-                    kind,
-                    if poster { 400 } else { 720 },
-                    image_rect,
-                    10,
-                );
+                self.placeholder(ui, item, kind, width.ceil() as u32, image_rect, 10);
             }
-            // Seguir viendo: on each hover a random frame of the video eases in
-            // over the art (no zoom, nothing moves) and eases out on leaving.
-            if self.metadata.preview_frames && !poster {
+            if resume {
                 let hovered = response.hovered() || response.has_focus();
-                let reveal = ctl::motion(ui.ctx(), response.id.with("frame"), hovered, 0.38);
-                let ready = self.ready_frames(ui.ctx(), item);
                 let slot_id = response.id.with("frame-slot");
-                let was = ui
-                    .ctx()
-                    .data(|d| d.get_temp::<bool>(response.id.with("was-hovered")));
-                if hovered && was != Some(true) && !ready.is_empty() {
-                    let pick = ready[(ui.input(|i| i.time) * 1000.0) as usize % ready.len()];
-                    ui.ctx().data_mut(|d| d.insert_temp(slot_id, pick));
-                }
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(response.id.with("was-hovered"), hovered));
-                if reveal > 0.0
-                    && let Some(slot) = ui.ctx().data(|d| d.get_temp::<usize>(slot_id))
-                    && let Some(frame) = self.frame_texture(ui.ctx(), item, slot)
+                let request = response.id.with("frame-request");
+                let prior = ui.data(|d| d.get_temp::<u64>(request));
+                let revision = self.metadata.frame_revision;
+                // Probe on entry only. If the decoder was busy, retry on completion.
+                if !hovered {
+                    ui.data_mut(|d| d.remove::<u64>(request));
+                } else if prior.is_none()
+                    || (prior != Some(revision)
+                        && ui.data(|d| d.get_temp::<usize>(slot_id)).is_none())
                 {
-                    image_cover(ui, &frame, image_rect, 12, reveal * reveal);
+                    let ready = self.ready_frames(ui.ctx(), item);
+                    ui.data_mut(|d| {
+                        d.insert_temp(request, revision);
+                        d.remove::<usize>(slot_id);
+                    });
+                    if !ready.is_empty() {
+                        let pick = ready[(ui.input(|i| i.time) * 1000.) as usize % ready.len()];
+                        ui.data_mut(|d| d.insert_temp(slot_id, pick));
+                    }
                 }
+                let frame = if hover > 0.0 || hovered {
+                    ui.data(|d| d.get_temp::<usize>(slot_id))
+                        .and_then(|slot| self.frame_texture(ui.ctx(), item, slot))
+                } else {
+                    None
+                };
+                let reveal = ctl::motion(
+                    ui.ctx(),
+                    response.id.with("frame"),
+                    hovered && frame.is_some(),
+                    0.15,
+                );
+                if let Some(frame) = frame
+                    && reveal > 0.0
+                {
+                    image_cover(ui, &frame, image_rect, 10, reveal);
+                }
+                if let Some(time) = remaining(item) {
+                    let label = if time == "1 min" {
+                        "Queda 1 min".into()
+                    } else {
+                        format!("Quedan {time}")
+                    };
+                    let galley = ui.painter().layout_no_wrap(
+                        label,
+                        FontId::proportional(13.),
+                        Color32::WHITE,
+                    );
+                    let badge = Rect::from_min_size(
+                        image_rect.right_bottom() - galley.size() - vec2(24., 28.),
+                        galley.size() + vec2(14., 8.),
+                    );
+                    ui.painter()
+                        .rect_filled(badge, 6, Color32::from_black_alpha(185));
+                    ui.painter()
+                        .galley(badge.min + vec2(7., 4.), galley, Color32::WHITE);
+                }
+                if hover > 0.0 {
+                    ui.painter().circle_filled(
+                        image_rect.center(),
+                        24.,
+                        Color32::from_black_alpha((180. * hover) as u8),
+                    );
+                    ctl::icon(
+                        ui.painter(),
+                        Rect::from_center_size(image_rect.center(), Vec2::splat(27.)),
+                        Icon::Play,
+                        Color32::WHITE.gamma_multiply(hover),
+                    );
+                }
+                // Artwork arriving asynchronously changes layout auto-ids. Anchor the
+                // menu to its source row and item for the whole interaction.
+                let mut menu_ui = ui.new_child(UiBuilder::new().id(response.id.with("menu")));
+                let more = ctl::icon_button(
+                    &mut menu_ui,
+                    Rect::from_min_size(
+                        image_rect.right_bottom() + vec2(-42., 4.),
+                        Vec2::splat(42.),
+                    ),
+                    Icon::More,
+                    &format!("Opciones de {title}"),
+                    false,
+                );
+                Popup::menu(&more)
+                    .id(response.id.with("resume-options"))
+                    .width(264.)
+                    .frame(ctl::menu_frame())
+                    .show(|ui| {
+                        let options = [
+                            ("Ver ficha".into(), false),
+                            ("Quitar de Seguir viendo".into(), false),
+                        ];
+                        if let Some(index) = ctl::menu_choices(ui, "resume-actions", &options) {
+                            ui.close();
+                            if index == 0 {
+                                self.open_detail(ui.ctx(), &item.id);
+                            } else {
+                                self.hide_resume(item);
+                            }
+                        }
+                    });
             }
             if hover > 0.0 {
                 ui.painter().rect_stroke(
@@ -1871,14 +2208,18 @@ impl Megalodon {
                 );
             }
         }
-        if response.clicked() {
-            self.open_detail(ui.ctx(), &item.id);
+        if response.clicked() && !menu_was_open {
+            if resume {
+                self.play(ui.ctx(), &item.id, true);
+            } else {
+                self.open_detail(ui.ctx(), &item.id);
+            }
         }
     }
     fn browse(&mut self, ui: &mut Ui) {
         ui.add_space(122.0);
         if self.page == Page::Favorites {
-            let resume = self.resume_items.clone();
+            let resume = self.visible_resume();
             self.rail(ui, "Seguir viendo", &resume, false, Page::Favorites);
             if !resume.is_empty() {
                 ui.add_space(26.0);
@@ -2070,7 +2411,7 @@ impl Megalodon {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 20.0;
                         for item in row {
-                            self.card(ui, item, card_width, true);
+                            self.card(ui, item, card_width, true, "grid");
                         }
                     });
                     ui.add_space(22.0);
@@ -2183,20 +2524,26 @@ impl Megalodon {
             .filter(|e| e.parent_index_number.unwrap_or(0) == self.season)
             .cloned()
             .collect();
-        let pages = episodes.len().div_ceil(24).max(1);
+        let pages = episodes.len().div_ceil(EPISODES_PER_PAGE).max(1);
         self.episode_page = self.episode_page.min(pages - 1);
         for row in episodes
             .iter()
-            .skip(self.episode_page * 24)
-            .take(24)
+            .skip(self.episode_page * EPISODES_PER_PAGE)
+            .take(EPISODES_PER_PAGE)
             .collect::<Vec<_>>()
             .chunks(columns)
         {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 20.0;
                 for episode in row {
-                    let (r, response) =
-                        ui.allocate_exact_size(vec2(width, picture_height + 100.0), Sense::click());
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(width, picture_height + 136.0), Sense::hover());
+                    let picture = Rect::from_min_size(r.min, vec2(width, picture_height));
+                    let response = ui.interact(
+                        picture,
+                        Id::new(("play-episode", &episode.id)),
+                        Sense::click(),
+                    );
                     let response = response.on_hover_cursor(CursorIcon::PointingHand);
                     response.widget_info(|| {
                         WidgetInfo::labeled(
@@ -2206,8 +2553,9 @@ impl Megalodon {
                         )
                     });
                     if ui.is_rect_visible(r) {
-                        let picture = Rect::from_min_size(r.min, vec2(width, picture_height));
-                        if let Some(texture) = self.artwork(ui.ctx(), episode, "Primary", 720) {
+                        if let Some(texture) =
+                            self.artwork(ui.ctx(), episode, "Primary", width.ceil() as u32)
+                        {
                             image_cover(
                                 ui,
                                 &texture,
@@ -2216,7 +2564,14 @@ impl Megalodon {
                                 self.image_alpha(ui.ctx(), &texture),
                             );
                         } else {
-                            self.placeholder(ui, episode, "Primary", 720, picture, 12);
+                            self.placeholder(
+                                ui,
+                                episode,
+                                "Primary",
+                                width.ceil() as u32,
+                                picture,
+                                12,
+                            );
                         }
                         let hover = ctl::motion(
                             ui.ctx(),
@@ -2268,7 +2623,10 @@ impl Megalodon {
                         }
                         let name = paragraph(
                             ui,
-                            &format!("{}. {}", episode.index_number.unwrap_or(0), episode.name),
+                            &episode.index_number.map_or_else(
+                                || episode.name.clone(),
+                                |n| format!("{n}. {}", episode.name),
+                            ),
                             width,
                             16.0,
                             text_color(),
@@ -2293,7 +2651,41 @@ impl Megalodon {
                             muted(),
                         );
                     }
-                    if response.clicked() {
+                    let info = Rect::from_min_max(picture.left_bottom(), r.max);
+                    let link = ui
+                        .interact(info, Id::new(("episode-info", &episode.id)), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    link.widget_info(|| {
+                        WidgetInfo::labeled(
+                            WidgetType::Button,
+                            true,
+                            format!("Ver ficha de {}", episode.name),
+                        )
+                    });
+                    if ui.is_rect_visible(info) {
+                        text(
+                            ui.painter(),
+                            info.left_bottom() - vec2(0., 30.),
+                            "Ver ficha  ›",
+                            14.,
+                            if link.hovered() || link.has_focus() {
+                                text_color()
+                            } else {
+                                ctl::palette().primary
+                            },
+                        );
+                        if link.has_focus() {
+                            ui.painter().rect_stroke(
+                                info,
+                                8,
+                                Stroke::new(1.5_f32, focus()),
+                                StrokeKind::Inside,
+                            );
+                        }
+                    }
+                    if link.clicked() {
+                        self.open_detail(ui.ctx(), &episode.id);
+                    } else if response.clicked() {
                         self.play(ui.ctx(), &episode.id, true);
                     }
                 }
@@ -2340,7 +2732,8 @@ impl Megalodon {
         let width = ui.available_width();
         let viewport = ui.ctx().content_rect().height();
         let series = item.kind == "Series";
-        let wide_art = has_wide_art(&item);
+        let episode = item.kind == "Episode";
+        let wide_art = episode || has_wide_art(&item);
         // The stage takes most of the screen; everything sits on it, bottom-left.
         let height =
             (viewport * if series { 0.74 } else { 0.88 }).clamp(520.0, (width / 1.55).max(560.0));
@@ -2409,6 +2802,20 @@ impl Megalodon {
             self.page = self.previous;
         }
 
+        if episode
+            && let Some(id) = item.series_id.as_deref().filter(|s| !s.is_empty())
+            && action(
+                ui,
+                Rect::from_min_size(rect.min + vec2(gutter + 122., 100.), vec2(150., 40.)),
+                "Ir a la serie",
+                false,
+            )
+            .clicked()
+        {
+            self.open_detail(ui.ctx(), id);
+            return;
+        }
+
         // Layout from the bottom up, so long or short texts never overlap.
         let content_width = (width * 0.46).clamp(340.0, 640.0);
         let mut y = rect.bottom() - 56.0;
@@ -2454,7 +2861,13 @@ impl Megalodon {
             content_width,
             17.0,
             text_color().gamma_multiply(0.92),
-            5,
+            if height < 590.0 {
+                2
+            } else if height < 660.0 {
+                3
+            } else {
+                4
+            },
         );
         let truncated = synopsis.elided;
         if truncated {
@@ -2475,34 +2888,24 @@ impl Megalodon {
             y -= 18.0;
         }
         let genres = item.display_genres();
-        let meta = [
-            item.year(),
-            item.runtime(),
-            item.community_rating
-                .map_or(String::new(), |r| format!("★ {r:.1}")),
-            genres
-                .iter()
+        if !genres.is_empty() && !episode {
+            y -= 23.;
+            let labels = genres
+                .into_iter()
                 .take(3)
-                .cloned()
                 .collect::<Vec<_>>()
-                .join(", "),
-        ]
-        .into_iter()
-        .filter(|s| !s.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("   ·   ");
-        if !meta.is_empty() {
-            y -= 20.0;
-            text(
-                ui.painter(),
-                pos2(rect.left() + gutter, y),
-                meta,
-                14.0,
-                muted(),
-            );
-            y -= 22.0;
+                .join("   ·   ");
+            let line = paragraph(ui, &labels, content_width, 14., muted(), 1);
+            ui.painter()
+                .galley(pos2(rect.left() + gutter, y), line, muted());
         }
-        if let Some(logo) = self.artwork(ui.ctx(), &item, "Logo", 800) {
+        let facts = detail_facts(&item, &self.episodes);
+        let facts = paragraph(ui, &facts, content_width, 14., text_color(), 2);
+        y -= facts.size().y + 4.;
+        ui.painter()
+            .galley(pos2(rect.left() + gutter, y), facts, text_color());
+        y -= 18.;
+        if !episode && let Some(logo) = self.artwork(ui.ctx(), &item, "Logo", 800) {
             let size = logo.size_vec2();
             // Never reach the back button: shrink the logo into the free space.
             let room = (y - (rect.top() + 100.0 + 40.0 + 28.0)).clamp(48.0, 130.0);
@@ -2511,15 +2914,40 @@ impl Megalodon {
                 Rect::from_min_size(pos2(rect.left() + gutter, y - size.y * scale), size * scale);
             title_logo(ui, &logo, r, self.image_alpha(ui.ctx(), &logo));
         } else {
-            let mut galley = paragraph(ui, &item.name, content_width, 46.0, text_color(), 3);
-            if galley.rows.len() > 1 {
-                galley = paragraph(ui, &item.name, content_width, 36.0, text_color(), 2);
-            }
-            ui.painter().galley(
-                pos2(rect.left() + gutter, y - galley.size().y),
-                galley,
+            let room = y - rect.top() - 150. - if episode { 30. } else { 0. };
+            let size = if room < 86. {
+                27.
+            } else if episode {
+                36.
+            } else {
+                42.
+            };
+            let galley = paragraph(
+                ui,
+                &item.name,
+                content_width,
+                size,
                 text_color(),
+                if room < 64. { 1 } else { 2 },
             );
+            y -= galley.size().y;
+            ui.painter()
+                .galley(pos2(rect.left() + gutter, y), galley, text_color());
+            if episode {
+                let context = paragraph(
+                    ui,
+                    &episode_heading(&item),
+                    content_width,
+                    16.,
+                    ctl::palette().primary,
+                    1,
+                );
+                ui.painter().galley(
+                    pos2(rect.left() + gutter, y - context.size().y - 10.),
+                    context,
+                    ctl::palette().primary,
+                );
+            }
         }
 
         // Actions: play (or the next episode of a series), restart, favourite, images.

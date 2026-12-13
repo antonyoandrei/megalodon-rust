@@ -1,6 +1,7 @@
 param([ValidateSet('build','test','lint','fmt')][string]$Action = 'build')
 $ErrorActionPreference = 'Stop'
 $clientOldFlags = $env:RUSTFLAGS
+$clientOldEncodedFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $clientOldWrapper = $env:RUSTC_WRAPPER
 Push-Location $PSScriptRoot
 try {
@@ -27,12 +28,20 @@ try {
         if ($Action -eq 'lint') {
             & $clientCargo clippy --manifest-path client/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
         } else {
+            # Keep absolute user paths out of the web client, including Rust panic strings.
+            $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$HOME=/home/user"
             & $clientCargo build --manifest-path client/Cargo.toml --target wasm32-unknown-unknown --release
             if ($LASTEXITCODE -ne 0) { throw 'No se pudo compilar el cliente Rust.' }
             $clientBindgen = Join-Path $PSScriptRoot '.tools/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc/wasm-bindgen.exe'
             if (-not (Test-Path -LiteralPath $clientBindgen)) { $clientBindgen = (Get-Command wasm-bindgen).Source }
-            & $clientBindgen client/target/wasm32-unknown-unknown/release/megalodon_ui.wasm --target web --out-dir static/client --out-name megalodon_ui --no-typescript
+            $clientTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'client/target' }
+            & $clientBindgen (Join-Path $clientTarget 'wasm32-unknown-unknown/release/megalodon_ui.wasm') --target web --out-dir static/client --out-name megalodon_ui --no-typescript
         }
     }
     if ($LASTEXITCODE -ne 0) { throw "Cliente: código $LASTEXITCODE" }
-} finally { $env:RUSTFLAGS = $clientOldFlags; $env:RUSTC_WRAPPER = $clientOldWrapper; Pop-Location }
+} finally {
+    $env:RUSTFLAGS = $clientOldFlags
+    $env:CARGO_ENCODED_RUSTFLAGS = $clientOldEncodedFlags
+    $env:RUSTC_WRAPPER = $clientOldWrapper
+    Pop-Location
+}

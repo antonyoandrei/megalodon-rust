@@ -23,6 +23,7 @@ impl Megalodon {
         self.metadata.uploading = None;
         self.metadata.picker = None;
         self.metadata.busy = false;
+        self.metadata.refresh_pending = false;
         self.metadata.status.clear();
         let request = self.profiles.request.wrapping_add(1);
         self.profiles = profile_ui::Profiles::default();
@@ -98,7 +99,12 @@ impl Megalodon {
             // Finish an old owned local service before releasing its mount. Manual services remain running.
             let result = handle
                 .block_on(manager.lock().unwrap().stop())
-                .and_then(|_| files::Files::load_with_art(source, cancel, &art_folder));
+                .and_then(|_| {
+                    files::Files::load_with_art(source, cancel, &art_folder, |cached| {
+                        let _ = tx.send(Message::CachedFiles(epoch, cached));
+                        ctx.request_repaint();
+                    })
+                });
             let _ = tx.send(Message::Files(epoch, result));
             ctx.request_repaint();
         });
@@ -281,11 +287,17 @@ impl Megalodon {
             Some(local) => local.to_string_lossy().into_owned(),
             None => files.pictures.get(&(item.id.clone(), kind.into()))?.clone(),
         };
+        // rclone binds a different loopback port on every launch.
+        let identity = files
+            .stream
+            .as_ref()
+            .and_then(|stream| stream.relative_path(&path))
+            .unwrap_or(&path);
         let base = format!(
             "{}|/Items/{}/Images/{kind}?SourceImage&{}&",
             files.source.id,
             item.id,
-            sources::stable_id(&path)
+            sources::stable_id(identity)
         );
         let key = format!("{base}{width}");
         let cache = data::data_dir()
@@ -294,7 +306,8 @@ impl Megalodon {
                 "{}|{}",
                 base, files.art_revision
             )));
-        self.load_library_image(ctx, key, path, uploaded.is_some(), cache, width)
+        let local = uploaded.is_some() || std::path::Path::new(&path).is_absolute();
+        self.load_library_image(ctx, key, path, local, cache, width)
     }
     /// Loads an image from the active file library (local path or its private
     /// stream), caching remote bytes on disk. `local` forces a disk read.
@@ -325,10 +338,9 @@ impl Megalodon {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let slots = self.image_slots.clone();
+        let decodes = self.image_decodes.clone();
+        let client = self.library_images.clone();
         self.rt.spawn(async move {
-            let Ok(_permit) = slots.acquire_owned().await else {
-                return;
-            };
             let result = async {
                 let bytes = if let Ok(bytes) = tokio::fs::read(&cache).await {
                     bytes
@@ -337,11 +349,11 @@ impl Megalodon {
                         .header
                         .strip_prefix("Authorization: ")
                         .ok_or("Imagen no disponible")?;
-                    let client = reqwest::Client::builder()
-                        .timeout(Duration::from_secs(15))
-                        .redirect(reqwest::redirect::Policy::none())
-                        .build()
+                    let _permit = slots
+                        .acquire_owned()
+                        .await
                         .map_err(|_| "Imagen no disponible")?;
+                    let client = client.ok_or("Imagen no disponible")?;
                     let mut response = client
                         .get(&path)
                         .header("Authorization", auth)
@@ -379,6 +391,10 @@ impl Megalodon {
                 if bytes.len() > 16 * 1024 * 1024 {
                     return Err("Imagen demasiado grande".into());
                 }
+                let _decode = decodes
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| "Imagen no disponible")?;
                 tokio::task::spawn_blocking(move || {
                     let image = decode_fit(&bytes, width)?;
                     if files.stream.is_some() && !local && !cache.exists() {

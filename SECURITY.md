@@ -15,5 +15,5 @@ No abras una incidencia pública. Usa **Security → Report a vulnerability** en
 ## Al hacer un fork
 
 - No subas `.local/`, `.env`, `dist/` ni ninguna carpeta de datos; el `.gitignore` ya los excluye.
-- Pon tus claves de compilación como *repository secrets*, nunca en archivos.
-- Las compilaciones distribuidas con una clave de TMDB incluida permiten extraerla del ejecutable: usa un token de solo lectura.
+- Configura las claves de proveedores desde la aplicación. El flujo de Windows publica binarios sin claves de proveedores.
+- Las claves incluidas al compilar se pueden extraer del ejecutable aunque procedan de secretos de GitHub Actions. Reserva esa opción para uso privado.
