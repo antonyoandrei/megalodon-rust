@@ -90,12 +90,6 @@
     "repository": "https://github.com/dtolnay/anyhow"
   },
   {
-    "name": "arbitrary",
-    "version": "1.5.0",
-    "license": "MIT OR Apache-2.0",
-    "repository": "https://github.com/rust-fuzz/arbitrary/"
-  },
-  {
     "name": "arboard",
     "version": "3.7.0",
     "license": "MIT OR Apache-2.0",
@@ -414,6 +408,12 @@
     "repository": "https://github.com/smol-rs/concurrent-queue"
   },
   {
+    "name": "constant_time_eq",
+    "version": "0.6.2",
+    "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+    "repository": "https://codeberg.org/cesarb/constant_time_eq"
+  },
+  {
     "name": "core-foundation",
     "version": "0.9.4",
     "license": "MIT OR Apache-2.0",
@@ -490,12 +490,6 @@
     "version": "0.5.9",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/jhpratt/deranged"
-  },
-  {
-    "name": "derive_arbitrary",
-    "version": "1.5.0",
-    "license": "MIT OR Apache-2.0",
-    "repository": "https://github.com/rust-fuzz/arbitrary"
   },
   {
     "name": "digest",
@@ -1306,6 +1300,12 @@
     "version": "0.6.0+11769913",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/rust-mobile/ndk"
+  },
+  {
+    "name": "nix",
+    "version": "0.32.0",
+    "license": "MIT",
+    "repository": "https://github.com/nix-rust/nix"
   },
   {
     "name": "nohash-hasher",
@@ -2250,6 +2250,12 @@
     "repository": "https://github.com/kardeiz/type-map"
   },
   {
+    "name": "typed-path",
+    "version": "0.13.0",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/chipsenkbeil/typed-path"
+  },
+  {
     "name": "typenum",
     "version": "1.20.1",
     "license": "MIT OR Apache-2.0",
@@ -2832,6 +2838,12 @@
     "repository": "https://github.com/RustCrypto/utils"
   },
   {
+    "name": "zeroize_derive",
+    "version": "1.5.0",
+    "license": "Apache-2.0 OR MIT",
+    "repository": "https://github.com/RustCrypto/utils"
+  },
+  {
     "name": "zerotrie",
     "version": "0.2.5",
     "license": "Unicode-3.0",
@@ -2851,9 +2863,9 @@
   },
   {
     "name": "zip",
-    "version": "2.6.1",
+    "version": "9.9.0",
     "license": "MIT",
-    "repository": "https://github.com/zip-rs/zip2.git"
+    "repository": "https://github.com/zip-rs/zip2"
   },
   {
     "name": "zlib-rs",
