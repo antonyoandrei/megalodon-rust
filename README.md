@@ -1,93 +1,55 @@
-# Megalodon
+<p align="center">
+  <img src="static/brand/mark.png" width="92" alt="">
+</p>
+<h1 align="center">Megalodon</h1>
+<p align="center">
+  Tus películas y series en Windows, desde una carpeta, Google Drive, WebDAV o Jellyfin.
+</p>
+<p align="center">
+  <strong><a href="https://github.com/antonyoandrei/megalodon-rust/releases">Descargar para Windows x64</a></strong> ·
+  <a href="docs/DESKTOP.md">Guía de uso</a> ·
+  <a href="docs/CONNECTIONS.md">Conexiones</a> ·
+  <a href="docs/RELEASE.md">Novedades</a>
+</p>
 
-Cliente de escritorio para Windows para ver tu propia biblioteca de películas y series: estilo cine, perfiles por persona, Seguir viendo y reproductor integrado. Escrito en Rust (interfaz nativa con egui, vídeo con libmpv).
-
-> **Uso personal.** Puedes usarlo, estudiarlo y hacer un fork para ti. No se aceptan contribuciones a este repositorio y no se permite el uso comercial. Consulta [Licencia](#licencia).
+Megalodon es un reproductor de escritorio escrito en Rust con interfaz nativa en egui y vídeo mediante libmpv. Cada persona tiene su perfil, su lista de favoritos y su punto de reproducción. Puedes empezar directamente con tus archivos, sin montar un servidor multimedia.
 
 ## Instalar
 
-1. Descarga `Megalodon-<versión>-windows-x64-setup.exe` desde [Releases](../../releases).
-2. Ábrelo y pulsa **Instalar Megalodon**. Se instala solo para tu usuario, sin permisos de administrador.
-3. Al abrir Megalodon por primera vez, un asistente te pide tu nombre, un tema y la biblioteca que quieres conectar.
+1. Abre [Releases](https://github.com/antonyoandrei/megalodon-rust/releases) y elige la publicación más reciente. Las compilaciones de `main` aparecen como **Pre-release**.
+2. En **Assets**, descarga `Megalodon-<versión>-windows-x64-setup.exe`. Ábrelo y pulsa **Instalar Megalodon**.
+3. Crea un perfil, elige un avatar y un tema, y conecta tu primera biblioteca.
 
-También hay una versión portable (`.zip`): descomprímela y abre `Megalodon.exe`.
+Necesitas Windows 10 u 11 de 64 bits y un controlador gráfico con OpenGL. El instalador incluye el reproductor y rclone. Se instala para tu usuario de Windows y conserva tus datos al actualizar. Las compilaciones actuales no tienen firma digital.
 
-Requisitos: Windows 10 u 11 de 64 bits.
+**Versión portátil.** Descarga el archivo que termina en `-windows-x64-portable.zip`, descomprímelo entero y abre `Megalodon.exe`. Las actualizaciones de esta edición son manuales.
 
-## Actualizaciones
+## Conectar una biblioteca
 
-En **Ajustes → Actualizaciones**, elige cómo recibir nuevas versiones en este equipo.
+Abre el engranaje junto al avatar y selecciona **Conexiones → Añadir conexión**. Puedes guardar varias conexiones y cambiar entre ellas. La búsqueda y las filas de Inicio muestran la biblioteca activa. Quitar una conexión conserva los archivos originales.
 
-- **Avisar** es el valor inicial. Tú decides cuándo descargar y reiniciar.
-- **Instalar al cerrar** descarga la versión en segundo plano, comprueba su integridad y espera a que cierres Megalodon. La siguiente vez que lo abras ya tendrás los cambios. Puedes desactivarlo antes de salir para cancelar la instalación pendiente.
-- **Manual** consulta GitHub solo al pulsar **Buscar ahora**.
+| Fuente | Cómo empezar |
+| --- | --- |
+| **Carpeta** | Elige la carpeta que contiene tus películas o series. |
+| **Google Drive** | Pulsa **Conectar con Google Drive** y autoriza la lectura en el navegador. También puedes usar una configuración de rclone existente. |
+| **WebDAV** | Introduce la URL de la carpeta de tu NAS, Nextcloud o nube propia y tus credenciales. |
+| **Jellyfin** | Introduce la dirección de tu servidor y conecta tu cuenta. Los perfiles de Megalodon siguen siendo locales. |
 
-Cada push a `main` que supera las pruebas y publica el instalador en GitHub Releases puede actualizar la aplicación instalada, incluso si conserva el número de versión. El equipo que reproduce los vídeos no necesita Git ni Rust. Las actualizaciones del programa no modifican tu copia del código fuente.
+<details>
+<summary>Cómo organizar los vídeos, las imágenes y los avatares</summary>
 
-## Complementos de vídeo
-
-En **Ajustes → Complementos**, pega el enlace HTTPS o `stremio://` de un `manifest.json`, comprueba el nombre y el dominio y añádelo a tu perfil. Puedes desactivarlo o quitarlo en el mismo panel.
-
-Abre la ficha de una película o de un episodio con identificador IMDb y entra en **Otras fuentes**. Elige un proveedor y después un vídeo. Solo el proveedor elegido recibe el identificador de la película o serie y, en su caso, los números de temporada y episodio. El enlace de configuración se guarda cifrado con Windows.
-
-Se admite el recurso `stream` del [protocolo de Stremio](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md) con vídeo directo por HTTPS. Esta versión no importa catálogos externos, torrents ni fuentes que requieran cabeceras especiales. Para pruebas locales se admite HTTP en el propio equipo.
-
-## Conectar tu biblioteca
-
-Puedes conectar varias bibliotecas. Se gestionan en **Ajustes (engranaje) → Conexiones → Añadir conexión**, o desde el último paso del asistente.
-
-### Jellyfin
-
-Úsalo si ya tienes un servidor [Jellyfin](https://jellyfin.org) con tu biblioteca.
-
-1. **Ajustes → Añadir conexión → Jellyfin.**
-2. **Servidor**: la dirección completa, por ejemplo `http://192.168.1.10:8096` en tu red o `https://jellyfin.tudominio.com` desde fuera.
-3. **Usuario** y **Contraseña** de tu cuenta de Jellyfin. No hace falta una cuenta de administrador.
-4. Pulsa **Conectar**.
-
-Megalodon guarda una sesión cifrada con Windows (DPAPI), nunca tu contraseña. No modifica la configuración del servidor.
-
-### Servidor privado (NAS, Nextcloud o WebDAV)
-
-Úsalo si tus vídeos están en un NAS (Synology, QNAP…), en Nextcloud o en cualquier servidor que ofrezca **WebDAV**. No necesitas instalar nada en el servidor.
-
-1. Activa WebDAV en tu servidor y anota la dirección de la carpeta de vídeos. Ejemplos:
-   - Synology: `https://nas.local:5006/video/`
-   - Nextcloud: `https://nube.tudominio.com/remote.php/dav/files/USUARIO/Peliculas/`
-2. **Ajustes → Añadir conexión → WebDAV.**
-3. **Dirección de la carpeta**, **Usuario** y **Contraseña** del servidor.
-4. Pulsa **Conectar**. Megalodon comprueba el acceso y lee la biblioteca.
-
-La contraseña se guarda cifrada con DPAPI y solo se usa para leer. Megalodon nunca borra ni modifica tus vídeos.
-
-### Cómo organizar los archivos
-
-Funciona con la estructura habitual de Jellyfin, Kodi o Plex:
-
-```
+```text
 Películas/
   Título (Año)/
     Título (Año).mkv
-    Título (Año).nfo        opcional
+    Título (Año).nfo
+    poster.jpg
+    fanart.jpg
+    logo.png
 Series/
   Nombre de la serie/
     Temporada 1/
       Nombre - S01E01 - Título.mkv
-```
-
-Los archivos `.nfo` (títulos, sinopsis, IDs) y las imágenes junto al vídeo (`poster.jpg`, `fanart.jpg`, `logo.png`) se usan si existen.
-
-## Imágenes y fichas
-
-Al conectar una biblioteca, Megalodon completa solo los carteles, fondos y logotipos que falten, sin cuentas: Cinemeta/Metahub, TVmaze, AniList y Kitsu. TMDB y fanart.tv son opcionales (**Ajustes → Imágenes y fichas**).
-
-En la ficha de cada título, el botón de imágenes te deja elegir otro cartel, fondo o logotipo, o **subir el tuyo**.
-
-### Tus propias imágenes
-
-Dentro de tu biblioteca, una carpeta `posters` (también vale `images`, `artwork`, `covers` o `portadas`) con una subcarpeta por título:
-
-```
 posters/
   Título (Año)/
     poster.jpg
@@ -98,45 +60,79 @@ posters/
       Nombre.png
 ```
 
-Tus imágenes tienen prioridad sobre todo lo demás. Las de `avatars/` aparecen en la galería de avatares, agrupadas por categoría.
+Los archivos `.nfo` y las imágenes son opcionales. Megalodon aprovecha los títulos, identificadores y sinopsis que ya tengas. También reconoce las carpetas `images`, `artwork`, `covers` y `portadas`. Las imágenes de `avatars` se agrupan por categoría.
 
-## Perfiles, temas y privacidad
+Para completar una ficha puedes elegir el cartel, el fondo o el logotipo desde el propio título. **Ajustes → Imágenes y fichas** permite configurar fuentes opcionales como TMDB y fanart.tv. Consulta la [guía de conexiones e imágenes](docs/CONNECTIONS.md).
 
-- **Perfiles** sin contraseña: cada persona tiene su progreso, favoritos y Seguir viendo. Sin foto elegida, cada perfil recibe un color distinto.
-- **Temas** en **Ajustes → Apariencia**: Cine, Abisal, Ámbar, Nebulosa y Negro puro.
-- **Tus datos** viven solo en tu equipo, en `%LOCALAPPDATA%\MegalodonRust`. Desinstalar no los borra. No hay telemetría, y a los proveedores de imágenes no se les envían perfiles, progreso ni favoritos.
+</details>
 
-## Compilar desde el código
+## Usar Megalodon
 
-Requisitos: Rust estable, Windows 10/11 x64, Python 3 y el compilador de recursos (`rc` o `windres`).
+- **Inicio y búsqueda.** El destacado rota entre títulos de la biblioteca. Pulsa `Ctrl+F` para buscar en la conexión activa.
+- **Seguir viendo.** La tarjeta muestra el fondo de la película o serie. Al pasar el ratón o enfocarla con el teclado aparece un fotograma del vídeo si está disponible. Conserva a la vista el episodio y el progreso. También encontrarás esta fila en **Favoritos**.
+- **Reproducción.** Pulsa `Espacio` para pausar o continuar. Los saltos de diez segundos se acumulan. En **Audio y subtítulos** puedes cambiar de pista y ajustar el volumen.
+- **Perfiles.** Pulsa el avatar y después **+** para crear otro perfil sin contraseña. Para cambiar el tema de ese perfil abre **Ajustes → Apariencia** y compara Cine, Abisal, Marea, Ámbar, Nebulosa y Negro puro.
+- **Televisión.** Con Jellyfin hay opciones para Chromecast y DLNA. AirPlay utiliza un enlace temporal que se abre en Safari. El envío desde Drive, WebDAV o carpetas está pendiente. Consulta la [compatibilidad y los límites de transmisión](docs/CASTING.md).
+
+## Actualizaciones
+
+En **Ajustes → Actualizaciones** elige la opción que prefieras para este equipo.
+
+| Modo | Qué ocurre |
+| --- | --- |
+| **Avisar** | Es la opción inicial. Recibes un aviso y decides cuándo instalar. |
+| **Instalar al cerrar** | Descarga y verifica el instalador en segundo plano. Lo aplica al salir y deja la aplicación cerrada. Puedes cancelar el cambio de versión eligiendo otro modo antes de salir. |
+| **Manual** | Solo consulta GitHub cuando pulsas **Buscar ahora**. |
+
+Los dos primeros modos buscan publicaciones al iniciar y cada 15 minutos. Si hay una reproducción o una transmisión, la consulta espera. La instalación automática requiere el instalador de Windows y el repositorio de origen.
+
+Cada cambio que llega a `main` y supera las pruebas genera una publicación identificada por su commit. La app puede distinguir dos compilaciones con el mismo número de versión. Para recibirlas en otro PC basta con instalar Megalodon una vez y elegir **Instalar al cerrar** en ese equipo. No necesitas Git ni Rust para actualizar la aplicación.
+
+## Complementos de vídeo
+
+1. En **Ajustes → Complementos**, pega la dirección HTTPS o `stremio://` de un `manifest.json`. Comprueba el nombre y el dominio del proveedor antes de añadirlo.
+2. Abre la ficha de una película o episodio con identificador IMDb y entra en **Otras fuentes**.
+3. Elige un proveedor y un vídeo. Puedes desactivar o quitar el complemento desde el mismo perfil.
+
+Se admite el recurso `stream` del [protocolo de Stremio](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md) con vídeo directo por HTTPS. Las pruebas en el propio equipo admiten HTTP local. Esta versión no importa catálogos externos, torrents ni enlaces que requieran cabeceras especiales.
+
+## Datos y privacidad
+
+Los perfiles, favoritos, ajustes e historial se guardan en `%LOCALAPPDATA%\MegalodonRust`. Desinstalar conserva estos datos. Los perfiles no se sincronizan entre equipos. Cada persona que usa la misma cuenta de Windows puede cambiar de perfil.
+
+Las credenciales de las conexiones y los enlaces de configuración de los complementos se protegen mediante DPAPI de Windows. Al consultar un complemento, el proveedor elegido recibe el identificador de la obra y, cuando corresponde, la temporada y el episodio. Las fuentes de imágenes consultan datos del título y no reciben el historial ni los favoritos.
+
+## Desarrollo
+
+Para compilar en Windows x64 necesitas Rust estable, un compilador de recursos (`rc` o `windres`), Python 3.11 o posterior y `tar`. Desde la raíz del repositorio, ejecuta en PowerShell los comandos que necesites.
 
 ```powershell
+# Preparar las dependencias nativas
 .\scripts\setup-mpv.ps1
 .\scripts\setup-rclone.ps1
 .\scripts\setup-vulkan.ps1
-.\desktop.ps1 -Action run            # ejecutar
-.\desktop.ps1 -Action test           # pruebas
-.\desktop.ps1 -Action lint           # clippy
-.\package.ps1                        # instalador y portable en dist/
+
+# Ejecutar y comprobar el cliente
+.\desktop.ps1 -Action run
+.\desktop.ps1 -Action test
+.\desktop.ps1 -Action lint
+
+# Generar el instalador y el paquete portátil en dist/
+.\package.ps1
+.\Instalar.ps1 -VerifyOnly
 ```
 
-Configura TMDB y fanart.tv en los ajustes de la aplicación. Solo para compilaciones privadas puedes definir estas variables de entorno o guardarlas en `.local/providers.env` (ignorado por Git).
+| Ruta | Contenido |
+| --- | --- |
+| [src/native](src/native) | Aplicación de Windows, reproductor, perfiles, fuentes, actualizador e instalador |
+| [client](client) y [static](static) | Cliente web, recursos y puente para AirPlay |
+| [scripts](scripts) | Preparación de dependencias, licencias y empaquetado |
+| [windows.yml](.github/workflows/windows.yml) | Pruebas y publicación de compilaciones de Windows |
 
-```
-MEGALODON_TMDB_TOKEN=...
-MEGALODON_FANART_KEY=...
-```
+Consulta [distribución](docs/DISTRIBUTION.md) para el flujo de publicación y [cliente web](docs/WEB.md) para el puente de AirPlay. Configura tus claves de proveedores en la app. Las compilaciones privadas pueden leer `MEGALODON_TMDB_TOKEN` y `MEGALODON_FANART_KEY` desde `.local/providers.env`. Esas claves se podrían extraer del ejecutable. El empaquetado normal excluye las claves privadas. Reserva `-SkipBuild` para pruebas locales.
 
-Las claves de compilación se pueden extraer del ejecutable privado. El empaquetado normal con `package.ps1` y GitHub Actions excluye esas claves. `-SkipBuild` reutiliza los binarios existentes, así que reserva esa opción para pruebas locales.
+## Licencia y terceros
 
-Más detalle: [escritorio](docs/DESKTOP.md), [conexiones](docs/CONNECTIONS.md), [distribución](docs/DISTRIBUTION.md), [terceros](docs/THIRD-PARTY.md).
+Megalodon se distribuye bajo [PolyForm Noncommercial 1.0.0](LICENSE) para uso no comercial. Puedes hacer un fork para uso personal. El repositorio no acepta contribuciones externas. Consulta la [política de contribución](CONTRIBUTING.md) y la [política de seguridad](SECURITY.md).
 
-## Licencia
-
-[PolyForm Noncommercial 1.0.0](LICENSE). En resumen:
-
-- **Puedes** usarlo, modificarlo y hacer un fork para uso personal o sin ánimo de lucro.
-- **No puedes** usarlo con fines comerciales.
-- **No se aceptan** pull requests ni contribuciones a este repositorio: se cierran automáticamente. Mira [CONTRIBUTING](CONTRIBUTING.md).
-
-Los componentes de terceros (libmpv, rclone, cargador Vulkan, fuentes, crates de Rust) mantienen sus propias licencias: [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md) y [docs/licenses](docs/licenses). Este producto usa la API de TMDB, pero TMDB no lo respalda ni lo certifica.
+Las dependencias conservan sus [licencias y atribuciones](docs/THIRD-PARTY.md). Este producto usa la API de TMDB. TMDB no lo respalda ni lo certifica.

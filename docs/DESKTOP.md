@@ -38,7 +38,7 @@ El fondo y los títulos permanecen fijos, sin parallax. El hero precarga sus esc
 
 ## Ver en otro dispositivo
 
-Al reproducir desde Jellyfin, el botón de pantalla permite buscar Chromecast y televisores DLNA, incluidos modelos LG compatibles. AirPlay se ofrece mediante un enlace temporal que se abre en Safari en iPhone, iPad o Mac. No es un emisor AirPlay 2 para Windows. El envío directo desde Drive y carpetas está pendiente. La transmisión tiene pruebas locales de protocolo; los receptores físicos se comprobarán más adelante por decisión del usuario. Consulta [Transmisión](CASTING.md) para formatos y límites.
+Al reproducir desde Jellyfin, el botón de pantalla permite buscar Chromecast y televisores DLNA, incluidos modelos LG compatibles. AirPlay utiliza un enlace temporal que se abre en Safari en iPhone, iPad o Mac. El envío directo desde Drive, WebDAV y carpetas está pendiente. La transmisión tiene pruebas locales de protocolo. Falta validar la compatibilidad con receptores físicos. Consulta [Transmisión](CASTING.md) para formatos y límites.
 
 ## Actualizar
 

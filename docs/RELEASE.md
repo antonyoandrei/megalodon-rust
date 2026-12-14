@@ -1,15 +1,21 @@
-Cliente nativo de Megalodon para Windows x64. El instalador incluye el reproductor y conserva la configuración al actualizar.
+## Megalodon 0.3.8 para Windows x64
 
-Conecta Google Drive, carpetas locales, WebDAV o varios servidores Jellyfin desde el engranaje de Ajustes. Drive, carpetas y WebDAV funcionan sin Jellyfin; rclone está incluido. Puedes cambiar o quitar conexiones conservando tus archivos.
+Descarga **Megalodon-0.3.8-windows-x64-setup.exe** para instalar o actualizar. Se conservan tus perfiles, el historial y las conexiones. Si prefieres la edición portátil, descomprime el archivo que termina en `-portable.zip` y abre `Megalodon.exe`.
 
-Favoritos y progreso pertenecen al perfil activo. Seguir viendo muestra temporada, episodio y posición real. La interfaz limita el tamaño del hero y de las tarjetas en pantallas grandes. Los perfiles de casa pueden cambiar mediante sesiones recordadas y Quick Connect del servidor, sin volver a escribir una contraseña.
+### Novedades
 
-En **Ajustes → Actualizaciones**, elige **Manual**, **Avisar** o **Instalar al cerrar**. La instalación automática es opcional, verifica el paquete y deja la aplicación cerrada. La actualización conserva la preferencia anterior de avisos.
+- **Seguir viendo** muestra el fondo de la película o serie. Al pasar el ratón o enfocar la tarjeta, aparece un fotograma al azar del archivo si está disponible. El título, el episodio y el progreso permanecen en su sitio.
+- **Inicio** da más espacio al fotograma, ajusta la escala de textos y carteles en pantallas grandes y suaviza las transiciones entre destacados.
+- **Apariencia** permite comparar seis temas sobre una imagen de tu biblioteca. Cada perfil guarda su elección. Marea incorpora verde petróleo y tonos de espuma de mar.
+- **Complementos** admite proveedores de Stremio con enlaces de vídeo directos por HTTPS. Entra en **Otras fuentes** desde una película o episodio con identificador IMDb. Los catálogos externos, torrents y cabeceras especiales no son compatibles.
+- **Rendimiento** reutiliza el índice de búsqueda y los carruseles. Cambiar de tema conserva en memoria las fuentes tipográficas.
 
-**Ajustes → Complementos** permite añadir proveedores de Stremio por perfil. En **Otras fuentes** puedes elegir enlaces de vídeo directos por HTTPS para películas y episodios de la biblioteca con identificador IMDb. No se admiten catálogos externos, torrents ni cabeceras especiales.
+### Actualizaciones opcionales
 
-Inicio reutiliza los carruseles cuando la biblioteca no ha cambiado. La búsqueda reutiliza los datos del índice y la cuadrícula omite las filas alejadas de la pantalla. Las fichas descartan automáticamente logotipos opacos y respetan tus selecciones manuales.
+En **Ajustes → Actualizaciones**, selecciona **Instalar al cerrar** para descargar, comprobar y aplicar las siguientes compilaciones al salir. **Avisar** te permite decidir en cada ocasión. **Manual** solo consulta GitHub al pulsar **Buscar ahora**. La preferencia se guarda en cada equipo.
 
-Esta compilación corresponde al commit indicado por la publicación. Instalador, paquete portátil, código fuente y SHA256SUMS se generan juntos. No está firmada digitalmente.
+### Compatibilidad
 
-La transmisión desde Jellyfin mantiene Chromecast y LG/DLNA nativos. AirPlay utiliza Safari en iPhone, iPad o Mac mediante un enlace temporal. La compatibilidad con receptores físicos está pendiente de pruebas. El envío directo desde Drive, carpetas o WebDAV y las aplicaciones para móvil y TV siguen pendientes.
+Conecta Google Drive, una carpeta, WebDAV o Jellyfin. El envío a Chromecast y DLNA requiere Jellyfin. AirPlay utiliza Safari mediante un enlace temporal. La compatibilidad con receptores físicos está pendiente de pruebas.
+
+La publicación incluye instalador, edición portátil, fuentes, `build-info.json` y `SHA256SUMS.txt`. Los ejecutables no tienen firma digital.

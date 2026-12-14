@@ -1,6 +1,12 @@
 # Megalodon
 
-## Revisión vigente 0.3.6
+## Revisión vigente 0.3.8
+
+Inicio usa un destacado panorámico y un carrusel de Seguir viendo con el fondo de la serie o la película. El puntero y el foco de teclado revelan un fotograma aleatorio del archivo. Cada perfil puede previsualizar y guardar uno de seis temas. Los cambios de color respetan la preferencia de movimiento reducido.
+
+Las actualizaciones automáticas son opcionales por equipo. La aplicación instalada permite descargar en segundo plano e instalar al cerrar. Las versiones nuevas conservan la opción de avisar o comprobar manualmente. Un complemento de vídeo se añade por perfil y solo se consulta el proveedor elegido desde Otras fuentes.
+
+## Revisión 0.3.6
 
 Ficha a pantalla casi completa con el contenido anclado abajo a la izquierda: logotipo (que nunca invade «Volver»), una línea de año · duración · valoración · géneros, sinopsis de hasta cinco líneas con «Leer más» en un diálogo y sin repetición, progreso «Quedan X min», y acciones grandes. En series, «Continuar T·E» reproduce el episodio en curso o el siguiente al último visto. Seguir viendo añade el siguiente episodio cuando el último visto está terminado. Cinco temas con acento propio en botones, pestaña activa, progreso e interruptores: Cine, Abisal, Ámbar, Nebulosa y Negro puro. Tarjetas con zona activa ajustada a imagen y texto; cargas sin iconos en escenarios grandes.
 
