@@ -38,13 +38,23 @@ Al reproducir desde Jellyfin, el botón de pantalla permite buscar Chromecast y 
 
 ## Actualizar
 
-Las compilaciones publicadas incorporan el repositorio de origen y consultan sus versiones públicas. El aviso permite descargar el setup, verificar su SHA-256 y reiniciar para actualizar. Ajustes muestra el estado y permite buscar actualizaciones manualmente. El setup espera al cierre de la app y de sus servicios antes de sustituir los archivos. Una compilación local sin repositorio configurado lo indica; no tiene un canal de actualizaciones ficticio.
+En **Ajustes → Actualizaciones**, selecciona **Avisar** para decidir cuándo descargar e instalar, **Manual** para buscar solo cuando tú lo pidas o **Instalar al cerrar** para que se descargue y aplique al salir. Esta última opción solo está disponible con el instalador de Windows y el repositorio original. Cambia de modo antes de cerrar para cancelar una instalación pendiente.
+
+La app revisa las versiones al abrirse y cada 15 minutos si tienes activados los avisos o la instalación automática. Las comprobaciones esperan a que termine el vídeo o la transmisión. El instalador comprueba el SHA-256 y espera al cierre del programa y sus servicios. Conserva los perfiles y las conexiones de este equipo.
+
+## Complementos
+
+En **Ajustes → Complementos**, pega la dirección de un manifiesto de Stremio de confianza y pulsa **Comprobar enlace**. Comprueba el dominio antes de pulsar **Añadir a este perfil**. El enlace de configuración queda cifrado con tu cuenta de Windows. Puedes activar, desactivar o quitar cada proveedor por separado.
+
+Abre **Otras fuentes** en una ficha y elige qué complemento consultar y qué vídeo reproducir. En una serie se usa el episodio que aparece en el botón de reproducción. Para elegir otro, abre su ficha. Se conserva el progreso del perfil activo. La lista se consulta de nuevo al elegir una fuente, porque los enlaces pueden caducar.
+
+Se admiten enlaces directos HTTPS del recurso `stream` para títulos de tu biblioteca con identificador IMDb. Los episodios necesitan el identificador de la serie, temporada y número. Solo el proveedor elegido recibe estos datos. No hay importación de catálogos de Stremio, torrents ni reproducción con cabeceras personalizadas.
 
 ## Alcance
 
 La interfaz y lógica están escritas en Rust. La reproducción usa libmpv/FFmpeg, bibliotecas nativas con código en C y otros lenguajes. Los códecs no se han reescrito en Rust.
 
-Esta versión de escritorio es Windows x64. Móvil, TV, HDR de extremo a extremo y complementos Stremio todavía no están implementados. La compilación local no está firmada digitalmente. El prototipo web se conserva por separado.
+Esta versión de escritorio es Windows x64. Móvil, TV y HDR de extremo a extremo todavía no están implementados. La compilación local no está firmada digitalmente. El prototipo web se conserva por separado.
 
 ## Resolver problemas
 

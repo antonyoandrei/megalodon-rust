@@ -208,6 +208,29 @@ impl Settings {
     pub fn save(&self) -> Result<(), String> {
         data::save_json("metadata-settings.json", self)
     }
+    // Public releases do not contain the optional keys used by personal builds.
+    // Retain them only on this Windows account and never override an entered key.
+    pub fn preserve_provider_access(&mut self) -> Result<(), String> {
+        let mut next = self.clone();
+        let mut changed = false;
+        for (provider, encrypted) in [
+            (Provider::Tmdb, &mut next.tmdb),
+            (Provider::Fanart, &mut next.fanart),
+        ] {
+            if self.enabled(provider)
+                && encrypted.is_empty()
+                && let Some(key) = built_in_key(provider)
+            {
+                *encrypted = data::protect(key.as_bytes(), false)?;
+                changed = true;
+            }
+        }
+        if changed {
+            next.save()?;
+            *self = next;
+        }
+        Ok(())
+    }
 }
 pub struct State {
     pub settings: Settings,
@@ -268,6 +291,8 @@ pub struct Patch {
     pub runtime: Option<u64>,
     pub genres: Vec<String>,
     pub tmdb: Option<u64>,
+    #[serde(default)]
+    pub imdb: Option<String>,
     pub tvmaze: Option<u64>,
     /// Images in use: the automatic choice with the person's overrides applied.
     pub images: HashMap<String, String>,
@@ -522,6 +547,22 @@ impl Patch {
         }
         if let Some(id) = self.tmdb {
             item.provider_ids.insert("Tmdb".into(), id.to_string());
+        }
+        if provider(item, "Imdb").is_none() {
+            // Older caches only retained Cinemeta's verified artwork candidates.
+            let imdb = self.imdb.as_deref().or_else(|| {
+                self.alternatives.values().flatten().find_map(|image| {
+                    let path = image.url.strip_prefix("https://images.metahub.space/")?;
+                    path.split('/').find(|s| {
+                        s.strip_prefix("tt").is_some_and(|id| {
+                            !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit())
+                        })
+                    })
+                })
+            });
+            if let Some(id) = imdb {
+                item.provider_ids.insert("Imdb".into(), id.to_owned());
+            }
         }
         if let Some(id) = self.tvmaze {
             item.provider_ids.insert("Tvmaze".into(), id.to_string());
@@ -1103,6 +1144,10 @@ impl Api {
                 tvdb = details["external_ids"]["tvdb_id"].as_u64().or(tvdb);
             }
         }
+        let mut imdb = details["external_ids"]["imdb_id"]
+            .as_str()
+            .or_else(|| details["imdb_id"].as_str())
+            .map(str::to_owned);
         let fanart_id = if tv { tvdb } else { tmdb };
         let fanart = if settings.active(Provider::Fanart)
             && !self.fanart.is_empty()
@@ -1157,10 +1202,10 @@ impl Api {
                     }
                 }
             }
-            tvmaze_id = results
-                .as_array()
-                .and_then(|r| tvmaze_match(item, r))
-                .and_then(|s| s["id"].as_u64());
+            if let Some(show) = results.as_array().and_then(|r| tvmaze_match(item, r)) {
+                tvmaze_id = show["id"].as_u64();
+                imdb = imdb.or_else(|| show["externals"]["imdb"].as_str().map(str::to_owned));
+            }
             if let Some(id) = tvmaze_id {
                 maze_images = self.json("TVmaze", &format!("/shows/{id}/images"), &[], cancel)?;
             }
@@ -1307,6 +1352,7 @@ impl Api {
             rating: rating(&details),
             runtime: minutes(&details["runtime"]),
             tmdb,
+            imdb,
             tvmaze: tvmaze_id,
             genres: details["genres"]
                 .as_array()
@@ -1832,6 +1878,23 @@ mod tests {
                 .unwrap_err()
                 .contains("rechazado")
         );
+    }
+
+    #[test]
+    #[ignore = "Requires a private build and an explicit, empty MEGALODON_DATA_DIR"]
+    fn private_provider_upgrade() {
+        assert!(std::env::var_os("MEGALODON_DATA_DIR").is_some());
+        assert!(!data::data_dir().join("metadata-settings.json").exists());
+        let mut settings = Settings::load();
+        let provider = Provider::Tmdb;
+        assert!(settings.active(provider) && provider.built_in());
+        settings.preserve_provider_access().unwrap();
+        let mut saved = Settings::load();
+        let decrypted = data::protect(&saved.tmdb, true).expect("DPAPI");
+        assert!(decrypted == built_in_key(provider).unwrap().as_bytes());
+        let initial = saved.tmdb.clone();
+        saved.preserve_provider_access().unwrap();
+        assert!(saved.tmdb == initial);
     }
 
     #[test]

@@ -881,7 +881,7 @@ pub fn dialog(
         .backdrop_color(Color32::from_black_alpha(150))
         .frame(menu_frame().inner_margin(Margin::symmetric(28, 24)))
         .show(ctx, |ui| {
-            let width = width.min(viewport.width() - 48.0);
+            let width = width.min((viewport.width() - 88.0).max(240.0));
             ui.set_width(width);
             let (head, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
             ui.painter().text(

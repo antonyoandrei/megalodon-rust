@@ -6,9 +6,20 @@ fn main() {
     // .local/providers.env (KEY=value lines). Absent keys simply disable that
     // source; the build never fails and nothing is written to the repository.
     println!("cargo:rerun-if-changed=.local/providers.env");
-    let file = std::fs::read_to_string(".local/providers.env").unwrap_or_default();
+    println!("cargo:rerun-if-env-changed=MEGALODON_PUBLIC_BUILD");
+    let public = std::env::var("MEGALODON_PUBLIC_BUILD").as_deref() == Ok("1");
+    let file = if public {
+        String::new()
+    } else {
+        std::fs::read_to_string(".local/providers.env").unwrap_or_default()
+    };
     for key in ["MEGALODON_TMDB_TOKEN", "MEGALODON_FANART_KEY"] {
         println!("cargo:rerun-if-env-changed={key}");
+        if public {
+            // Mask inherited variables as well as avoiding the private file.
+            println!("cargo:rustc-env={key}=");
+            continue;
+        }
         let value = std::env::var(key)
             .ok()
             .filter(|v| !v.trim().is_empty())

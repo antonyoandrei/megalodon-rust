@@ -247,6 +247,8 @@ pub async fn prepare(
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Preferences {
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub addons: std::collections::HashMap<String, Vec<super::addons::Addon>>,
     #[serde(default)]
     pub native_profiles: bool,
     #[serde(default)]
@@ -257,6 +259,9 @@ pub struct Preferences {
     pub profile_defaults: Option<ProfileSettings>,
     #[serde(default = "default_auto_next")]
     pub automatic_updates: bool,
+    /// Old installations only opted in to notifications.
+    #[serde(default)]
+    pub install_updates_on_exit: bool,
     #[serde(default)]
     pub update_repository: String,
     #[serde(default)]

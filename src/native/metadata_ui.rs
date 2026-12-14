@@ -4,7 +4,43 @@ use controls::{self as ctl, ButtonStyle, Icon, muted, text_color};
 /// Picker tile that opens the file chooser instead of selecting an image.
 const UPLOAD: &str = "upload";
 
+// A provider can label a banner (or a baked-in checkerboard) as a logo.
+// Check the decoded alpha once on the worker, never in the render loop.
+fn title_cutout(image: &ColorImage) -> bool {
+    let mut clear = 0;
+    let mut ink = 0;
+    let mut samples = 0;
+    for pixel in image
+        .pixels
+        .iter()
+        .step_by((image.pixels.len() / 4096).max(1))
+    {
+        samples += 1;
+        clear += usize::from(pixel.a() < 32);
+        ink += usize::from(pixel.a() > 128);
+    }
+    clear * 10 >= samples && ink * 100 >= samples && samples > 0
+}
+
+#[test]
+fn automatic_logos_need_real_transparency_and_visible_content() {
+    let mut image = ColorImage::filled([80, 60], Color32::WHITE);
+    assert!(!title_cutout(&image));
+    image.pixels[..1800].fill(Color32::TRANSPARENT);
+    assert!(title_cutout(&image));
+    image.pixels.fill(Color32::TRANSPARENT);
+    assert!(!title_cutout(&image));
+}
+
 impl Megalodon {
+    pub(super) fn automatic_logo(&self, item: &Item, kind: &str) -> bool {
+        kind == "Logo"
+            && !self
+                .metadata
+                .choices
+                .get(&item.id)
+                .is_some_and(|c| c.contains_key(kind))
+    }
     pub(super) fn artwork_failed(&self, item: &Item, kind: &str) -> bool {
         let marker = format!("/Items/{}/Images/{kind}?", item.id);
         let external = self
@@ -12,8 +48,12 @@ impl Megalodon {
             .patches
             .get(&item.id)
             .and_then(|p| p.images.get(kind));
+        let auto_logo = self.automatic_logo(item, kind);
         let mut failed = false;
         for (key, slot) in &self.images {
+            if auto_logo && key.starts_with("metadata-image:") {
+                continue;
+            }
             if key.contains(&marker) || external.is_some_and(|url| key.ends_with(url)) {
                 if !slot.failed {
                     return false;
@@ -751,6 +791,7 @@ impl Megalodon {
                         ctx,
                         url,
                         artwork_width(ctx, tile.width().ceil() as u32),
+                        false,
                     ),
                     None => None,
                 };
@@ -875,11 +916,17 @@ impl Megalodon {
         ctx: &Context,
         url: &str,
         width: u32,
+        require_cutout: bool,
     ) -> Option<TextureHandle> {
         if !metadata::allowed_image(url) {
             return None;
         }
-        let key = format!("metadata-image:{width}:{url}");
+        let prefix = if require_cutout {
+            "metadata-logo"
+        } else {
+            "metadata-image"
+        };
+        let key = format!("{prefix}:{width}:{url}");
         if let Some(slot) = self.images.get_mut(&key) {
             slot.touched = self.frame;
             return slot.texture.clone();
@@ -954,9 +1001,13 @@ impl Megalodon {
                     .await
                     .map_err(|_| "Imagen no disponible")?;
                 tokio::task::spawn_blocking(move || {
-                    decode_fit(&bytes, width).inspect_err(|_| {
+                    let image = decode_fit(&bytes, width).inspect_err(|_| {
                         let _ = std::fs::remove_file(&cache);
-                    })
+                    })?;
+                    if require_cutout && !title_cutout(&image) {
+                        return Err("Logotipo sin transparencia".to_owned());
+                    }
+                    Ok(image)
                 })
                 .await
                 .map_err(|_| "Imagen no disponible".to_owned())?

@@ -2,6 +2,8 @@
 #![windows_subsystem = "windows"]
 
 mod accounts;
+mod addons;
+mod addons_ui;
 #[path = "../avatars.rs"]
 mod avatars;
 mod casting;
@@ -50,6 +52,7 @@ enum Page {
     Profiles,
 }
 enum Message {
+    Addon(u64, Result<addons::Response, String>),
     Metadata(u64, metadata::Patch),
     ArtUploaded(String, String, Result<std::path::PathBuf, String>),
     AvatarUploaded(Result<files::LibraryAvatar, String>),
@@ -59,7 +62,7 @@ enum Message {
     MetadataDone(u64, Result<usize, String>),
     UpdateChecked(u64, Result<Option<updates::Release>, String>),
     UpdateProgress(u64, u64, u64),
-    UpdateDownloaded(u64, Result<std::path::PathBuf, String>),
+    UpdateDownloaded(u64, Result<updates::Prepared, String>),
     Catalog(u64, Result<(Arc<Catalog>, Option<String>), String>),
     Detail(u64, String, Result<(Item, Vec<Item>), String>),
     Image(String, Result<ColorImage, String>),
@@ -84,6 +87,7 @@ struct ImageSlot {
     loaded_at: Option<Instant>,
 }
 struct Megalodon {
+    addons: addons::State,
     metadata: metadata::State,
     updates: updates::State,
     services: Arc<Mutex<services::Services>>,
@@ -107,6 +111,7 @@ struct Megalodon {
     files: Option<Arc<files::Files>>,
     source_cancel: Arc<std::sync::atomic::AtomicBool>,
     catalog: Option<Arc<Catalog>>,
+    library_index: ui::LibraryIndex,
     session_epoch: u64,
     profiles: profile_ui::Profiles,
     resume_items: Vec<Item>,
@@ -318,8 +323,9 @@ impl Megalodon {
         let service_manager = services::Services::new(&data::data_dir());
         let services_cancel = service_manager.cancel.clone();
         let mut app = Self {
+            addons: Default::default(),
             metadata: metadata::State::default(),
-            updates: updates::State::default(),
+            updates: updates::State::new(),
             services: Arc::new(Mutex::new(service_manager)),
             services_cancel,
             services_task: None,
@@ -340,6 +346,7 @@ impl Megalodon {
             files: None,
             source_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             catalog: None,
+            library_index: Default::default(),
             session_epoch: 0,
             profiles: profile_ui::Profiles::default(),
             resume_items: vec![],
@@ -401,7 +408,7 @@ impl Megalodon {
             rail_targets: HashMap::new(),
             rail_limits: HashMap::new(),
             busy: false,
-            error: source_error,
+            error: source_error.or_else(Self::previous_update_error),
             server,
             username: String::new(),
             password: String::new(),
@@ -461,9 +468,6 @@ impl Megalodon {
             } else {
                 app.select_source(&cc.egui_ctx, &source.id);
             }
-        }
-        if app.preferences.automatic_updates {
-            app.check_updates(&cc.egui_ctx);
         }
         let args: Vec<_> = std::env::args().collect();
         if let Some(index) = args.iter().position(|a| a == "--open")
@@ -869,19 +873,12 @@ impl Megalodon {
                         self.start_metadata(ctx);
                     }
                 }
+                Message::Addon(request, result) => self.addons.finish(request, result),
                 Message::UpdateChecked(request, result) => {
                     if request != self.updates.request {
                         continue;
                     }
-                    self.updates.checking = false;
-                    self.updates.checked = true;
-                    match result {
-                        Ok(release) => {
-                            self.updates.release = release;
-                            self.updates.dismissed = false;
-                        }
-                        Err(e) => self.updates.error = Some(e),
-                    }
+                    self.finish_update_check(result);
                 }
                 Message::UpdateProgress(request, done, total) => {
                     if request == self.updates.request {
@@ -1208,7 +1205,8 @@ impl Megalodon {
                     .or_else(|| series.images.get("Primary"))
             })
             .cloned()
-            && let Some(texture) = self.metadata_artwork(ctx, &url, width)
+            && let Some(texture) =
+                self.metadata_artwork(ctx, &url, width, self.automatic_logo(item, kind))
         {
             return Some(texture);
         }
@@ -1384,6 +1382,7 @@ impl eframe::App for Megalodon {
         });
         self.messages(ctx);
         self.poll_cast(ctx);
+        self.poll_updates(ctx);
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = file.path {
                 self.open_local(path.to_string_lossy().into_owned());
@@ -1447,6 +1446,9 @@ impl eframe::App for Megalodon {
         }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.updates
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.source_cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.source_editor
@@ -1467,5 +1469,6 @@ impl eframe::App for Megalodon {
         if let Err(error) = result {
             let _ = std::fs::write(data::data_dir().join("services-shutdown.txt"), error);
         }
+        self.install_on_exit();
     }
 }

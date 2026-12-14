@@ -107,6 +107,7 @@ impl Megalodon {
         if self.active_preferences == key {
             return;
         }
+        self.addons.reset();
         if !self.active_preferences.is_empty() {
             self.preferences.remember_settings(&self.active_preferences);
         }

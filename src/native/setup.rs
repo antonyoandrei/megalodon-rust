@@ -253,13 +253,19 @@ fn install_latest(progress: Arc<AtomicUsize>) -> Result<PathBuf, String> {
     {
         let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
             .join("MegalodonRust/updates");
-        let path = updates::download(&release, &folder, |done, total| {
-            if let Some(percent) = done.saturating_mul(80).checked_div(total) {
-                progress.store(percent as usize, Ordering::Relaxed);
-            }
-        })?;
+        let package = updates::download(
+            &release,
+            &folder,
+            &std::sync::atomic::AtomicBool::new(false),
+            |done, total| {
+                if let Some(percent) = done.saturating_mul(80).checked_div(total) {
+                    progress.store(percent as usize, Ordering::Relaxed);
+                }
+            },
+        )?;
         use std::os::windows::process::CommandExt;
-        let status = std::process::Command::new(path)
+        let _verified = package.verified_file()?;
+        let status = std::process::Command::new(&package.path)
             .args(["--install", "--skip-update-check"])
             .creation_flags(0x08000000)
             .status()
@@ -505,6 +511,7 @@ fn main() -> eframe::Result {
             .unwrap_or(0);
         let result = wait_for_app(pid).and_then(|_| install(Arc::new(AtomicUsize::new(0)), true));
         match result {
+            Ok(_) if args.iter().any(|a| a == "--no-restart") => {}
             Ok(root) => {
                 use std::os::windows::process::CommandExt;
                 let _ = std::process::Command::new(root.join("Megalodon.exe"))

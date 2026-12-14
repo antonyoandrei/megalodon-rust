@@ -15,6 +15,7 @@ pub(super) enum SceneKey {
 /// Settings open over the page instead of growing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Dialog {
+    Addons,
     Appearance,
     Experience,
     Metadata,
@@ -76,6 +77,114 @@ fn featured_items(latest: &[&Item]) -> Vec<Item> {
         .cloned()
         .collect()
 }
+/// A Weak reference is invalidated even by an in-place Arc::make_mut, so
+/// profile switches, new artwork and favourite edits invalidate the same cache.
+#[derive(Default)]
+pub(super) struct LibraryIndex {
+    source: std::sync::Weak<Catalog>,
+    featured: Arc<[Item]>,
+    movies: Arc<[Item]>,
+    series: Arc<[Item]>,
+    genres: Vec<String>,
+    search_keys: Vec<String>,
+    filter: Option<(Page, String, String, usize)>,
+    matches: Arc<[usize]>,
+}
+
+impl LibraryIndex {
+    fn sync(&mut self, catalog: &Arc<Catalog>) {
+        let source = Arc::downgrade(catalog);
+        if self.source.ptr_eq(&source) {
+            return;
+        }
+        let mut latest: Vec<_> = catalog.items.iter().collect();
+        latest.sort_by(|a, b| {
+            b.date_created
+                .cmp(&a.date_created)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        let rail = |kind: &str| {
+            catalog
+                .items
+                .iter()
+                .filter(|i| i.kind == kind)
+                .take(50)
+                .cloned()
+                .collect::<Arc<[Item]>>()
+        };
+        *self = Self {
+            source,
+            featured: featured_items(&latest).into(),
+            movies: rail("Movie"),
+            series: rail("Series"),
+            genres: catalog.genres().into_keys().collect(),
+            ..Default::default()
+        };
+    }
+
+    fn results(
+        &mut self,
+        catalog: &Arc<Catalog>,
+        page: Page,
+        query: &str,
+        genre: &str,
+        sort: usize,
+    ) -> Arc<[usize]> {
+        self.sync(catalog);
+        if self
+            .filter
+            .as_ref()
+            .is_some_and(|(p, q, g, s)| *p == page && q == query && g == genre && *s == sort)
+        {
+            return self.matches.clone();
+        }
+        let search = jellyfin::search_key(query);
+        let items = &catalog.items;
+        if !search.is_empty() && self.search_keys.is_empty() {
+            self.search_keys = items
+                .iter()
+                .map(|item| {
+                    jellyfin::search_key(&format!(
+                        "{} {} {}",
+                        item.name,
+                        item.year(),
+                        item.display_genres().join(" ")
+                    ))
+                })
+                .collect();
+        }
+        let mut indices: Vec<_> = (0..items.len())
+            .filter(|&i| {
+                let item = &items[i];
+                let in_page = match page {
+                    Page::Favorites => item.user_data.as_ref().is_some_and(|d| d.is_favorite),
+                    Page::Movies => item.kind == "Movie",
+                    Page::Series => item.kind == "Series",
+                    _ => true,
+                };
+                in_page
+                    && (genre.is_empty() || item.display_genres().contains(&genre))
+                    && (search.is_empty() || self.search_keys[i].contains(&search))
+            })
+            .collect();
+        indices.sort_by(|&i, &j| {
+            let (a, b) = (&items[i], &items[j]);
+            match sort {
+                1 => b.date_created.cmp(&a.date_created),
+                2 => b.production_year.cmp(&a.production_year),
+                3 => b
+                    .community_rating
+                    .unwrap_or(0.0)
+                    .total_cmp(&a.community_rating.unwrap_or(0.0)),
+                _ => a.name.cmp(&b.name),
+            }
+        });
+        self.filter = Some((page, query.to_owned(), genre.to_owned(), sort));
+        self.matches = indices.into();
+        self.matches.clone()
+    }
+}
+
 /// A 12×18 average of portrait art. Linear sampling turns it into a soft colour
 /// field behind the poster, in the title's own palette, without a blur shader.
 pub(super) fn ambient_image(image: &ColorImage) -> Option<ColorImage> {
@@ -510,6 +619,50 @@ fn episode_heading(item: &Item) -> String {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn library_index_reuses_rows_and_tracks_profile_and_favorite_changes() {
+        let mut catalog = Arc::new(Catalog {
+            items: (0..5_000)
+                .map(|i| Item {
+                    name: format!("Película {i:04}"),
+                    kind: if i == 0 { "Series" } else { "Movie" }.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            user: Default::default(),
+            server_name: String::new(),
+            loaded: Instant::now(),
+        });
+        let mut index = LibraryIndex::default();
+        let movies = index.results(&catalog, Page::Movies, "", "", 0);
+        assert_eq!(movies.len(), 4999);
+        assert_eq!(index.movies.len(), 50);
+        assert!(Arc::ptr_eq(
+            &movies,
+            &index.results(&catalog, Page::Movies, "", "", 0)
+        ));
+        assert_eq!(
+            &*index.results(&catalog, Page::Search, "pelicula 1032", "", 0),
+            &[1032]
+        );
+        assert!(
+            index
+                .results(&catalog, Page::Favorites, "", "", 0)
+                .is_empty()
+        );
+        Arc::make_mut(&mut catalog).items[42]
+            .user_data
+            .get_or_insert_default()
+            .is_favorite = true;
+        assert_eq!(&*index.results(&catalog, Page::Favorites, "", "", 0), &[42]);
+        let mut other = (*catalog).clone();
+        other.items.truncate(1);
+        let other = Arc::new(other);
+        assert!(index.results(&other, Page::Favorites, "", "", 0).is_empty());
+        assert!(index.movies.is_empty());
+        assert_eq!(index.series.len(), 1);
+    }
     #[test]
     fn link_to_series_selects_the_exact_season_and_page() {
         let mut list = vec![Item {
@@ -812,6 +965,8 @@ impl Megalodon {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if Popup::is_any_open(ctx) {
                 Popup::close_all(ctx);
+            } else if self.addons.target.is_some() {
+                self.addons.reset();
             } else if self.metadata.picker.is_some() {
                 self.metadata.picker = None;
             } else if self.source_editor.remove.is_some() {
@@ -836,7 +991,10 @@ impl Megalodon {
                 }
             }
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+        if self.addons.target.is_none()
+            && self.settings_dialog.is_none()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F))
+        {
             self.page = Page::Search;
             self.avatar_picker = false;
             self.genre.clear();
@@ -891,12 +1049,16 @@ impl Megalodon {
         self.source_editor.error = None;
     }
     fn close_settings_dialog(&mut self, ctx: &Context) {
+        if self.settings_dialog == Some(Dialog::Addons) {
+            self.addons.reset();
+        }
         if self.settings_dialog == Some(Dialog::Metadata) {
             self.apply_metadata_changes(ctx);
         }
         self.settings_dialog = None;
     }
     pub(super) fn dialogs(&mut self, ctx: &Context) {
+        self.sources_picker(ctx);
         if self.source_editor.open
             && ctl::dialog(ctx, "connection", "Añadir conexión", 620.0, |ui| {
                 self.connection_editor(ui)
@@ -912,13 +1074,15 @@ impl Megalodon {
             return;
         };
         let (title, width) = match dialog {
+            Dialog::Addons => ("Complementos", 520.0),
             Dialog::Appearance => ("Apariencia", 640.0),
             Dialog::Experience => ("Reproducción y movimiento", 520.0),
             Dialog::Metadata => ("Imágenes y fichas", 640.0),
             Dialog::Updates => ("Actualizaciones", 560.0),
             Dialog::Advanced => ("Más opciones", 560.0),
         };
-        let close = ctl::dialog(ctx, "settings", title, width, |ui| match dialog {
+        let close = ctl::dialog(ctx, title, title, width, |ui| match dialog {
+            Dialog::Addons => self.addons_settings(ui),
             Dialog::Appearance => {
                 ui.label(
                     RichText::new("Cambia el fondo y los acentos de toda la aplicación. Se aplica al momento.")
@@ -1027,8 +1191,10 @@ impl Megalodon {
             } else {
                 std::mem::take(&mut self.scene)
             };
-            self.outgoing_textures
-                .extend(self.images.values().filter_map(|s| s.texture.clone()));
+            if !self.preferences.reduced_motion && !self.outgoing_scene.is_empty() {
+                self.outgoing_textures
+                    .extend(self.images.values().filter_map(|s| s.texture.clone()));
+            }
             self.scene_changed = Instant::now();
             self.scene_key = Some(key);
         }
@@ -1068,7 +1234,7 @@ impl Megalodon {
         }
         // Keep the visible composition, including an unfinished dissolve: a rapid
         // second navigation starts from this frame rather than an older destination.
-        if self.scene_key != Some(SceneKey::Player) {
+        if self.scene_key != Some(SceneKey::Player) && !self.preferences.reduced_motion {
             self.scene = ctx.graphics(|g| {
                 g.get(scene_layer)
                     .map(|list| list.all_entries().cloned().collect())
@@ -1251,13 +1417,8 @@ impl Megalodon {
             });
             return;
         }
-        let mut latest: Vec<_> = catalog.items.iter().collect();
-        latest.sort_by(|a, b| {
-            b.date_created
-                .cmp(&a.date_created)
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        let featured = featured_items(&latest);
+        self.library_index.sync(&catalog);
+        let featured = self.library_index.featured.clone();
         if !featured.is_empty() {
             let ids: Vec<_> = featured.iter().map(|i| i.id.clone()).collect();
             if self.hero_catalog_ids != ids {
@@ -1282,19 +1443,9 @@ impl Megalodon {
         if !resume.is_empty() {
             self.rail(ui, "Seguir viendo", &resume, false, Page::Favorites);
         }
-        let movies: Vec<_> = catalog
-            .items
-            .iter()
-            .filter(|i| i.kind == "Movie")
-            .cloned()
-            .collect();
+        let movies = self.library_index.movies.clone();
         self.rail(ui, "Tus películas", &movies, true, Page::Movies);
-        let series: Vec<_> = catalog
-            .items
-            .iter()
-            .filter(|i| i.kind == "Series")
-            .cloned()
-            .collect();
+        let series = self.library_index.series.clone();
         self.rail(ui, "Tus series", &series, false, Page::Series);
     }
     fn hero_artwork(&mut self, ctx: &Context, item: &Item) -> Option<(TextureHandle, bool)> {
@@ -1789,6 +1940,7 @@ impl Megalodon {
                     .artwork(ui.ctx(), item, item.art_kind(), 1920)
                     .is_none()
                     || (item.image_tags.contains_key("Logo")
+                        && !self.artwork_failed(item, "Logo")
                         && self.artwork(ui.ctx(), item, "Logo", 800).is_none()))
             {
                 ctl::loading(ui, r.center(), 9.0);
@@ -1951,6 +2103,19 @@ impl Megalodon {
             width * 9.0 / 16.0
         };
         let resume = row == "Seguir viendo";
+        // Retain a neighbour for keyboard navigation without laying out the
+        // text of every off-screen title on each scroll or animation frame.
+        let (rect, _) = ui.allocate_exact_size(
+            vec2(width, height + if poster { 56.0 } else { 74.0 }),
+            Sense::hover(),
+        );
+        if !ui
+            .clip_rect()
+            .expand2(rect.size() + Vec2::splat(24.))
+            .intersects(rect)
+        {
+            return;
+        }
         let copy_width = if resume { width - 46.0 } else { width };
         let (title, metadata) = card_copy(item);
         let title_galley = paragraph(
@@ -1973,11 +2138,7 @@ impl Megalodon {
                 1
             },
         );
-        // Layout keeps rows even; the clickable area hugs the art and its text.
-        let (rect, _) = ui.allocate_exact_size(
-            vec2(width, height + if poster { 56.0 } else { 74.0 }),
-            Sense::hover(),
-        );
+        // The clickable area hugs the art and its text.
         let text_bottom = if metadata.is_empty() {
             height + 14.0 + title_galley.size().y
         } else {
@@ -2299,7 +2460,8 @@ impl Megalodon {
                     }
                     let mut genres = vec![("Todos los géneros".into(), self.genre.is_empty())];
                     if let Some(catalog) = &self.catalog {
-                        genres.extend(catalog.genres().into_keys().map(|g| {
+                        self.library_index.sync(catalog);
+                        genres.extend(self.library_index.genres.iter().cloned().map(|g| {
                             let selected = self.genre == g;
                             (g, selected)
                         }));
@@ -2337,42 +2499,13 @@ impl Megalodon {
                     skeleton(ui, r, 12, !self.preferences.reduced_motion);
                     return;
                 };
-                let search = jellyfin::search_key(&self.search);
-                let mut items: Vec<_> = catalog
-                    .items
-                    .iter()
-                    .filter(|item| match self.page {
-                        Page::Favorites => item.user_data.as_ref().is_some_and(|d| d.is_favorite),
-                        Page::Movies => item.kind == "Movie",
-                        Page::Series => item.kind == "Series",
-                        _ => true,
-                    })
-                    .filter(|item| {
-                        self.genre.is_empty()
-                            || item.display_genres().contains(&self.genre.as_str())
-                    })
-                    .filter(|item| {
-                        search.is_empty()
-                            || jellyfin::search_key(&format!(
-                                "{} {} {}",
-                                item.name,
-                                item.year(),
-                                item.display_genres().join(" ")
-                            ))
-                            .contains(&search)
-                    })
-                    .cloned()
-                    .collect();
-                match self.sort {
-                    1 => items.sort_by(|a, b| b.date_created.cmp(&a.date_created)),
-                    2 => items.sort_by_key(|a| std::cmp::Reverse(a.production_year)),
-                    3 => items.sort_by(|a, b| {
-                        b.community_rating
-                            .unwrap_or(0.0)
-                            .total_cmp(&a.community_rating.unwrap_or(0.0))
-                    }),
-                    _ => items.sort_by(|a, b| a.name.cmp(&b.name)),
-                };
+                let items = self.library_index.results(
+                    &catalog,
+                    self.page,
+                    &self.search,
+                    &self.genre,
+                    self.sort,
+                );
                 if items.is_empty() {
                     ui.add_space(50.0);
                     ui.heading(
@@ -2407,11 +2540,20 @@ impl Megalodon {
                 let columns = ((ui.available_width() + 20.0) / 180.0).floor().max(2.0) as usize;
                 let card_width =
                     (ui.available_width() - 20.0 * (columns - 1) as f32) / columns as f32;
+                let row_height = card_width * 1.5 + 56.0;
+                let visible = ui.clip_rect().expand(row_height + 24.0);
                 for row in items.chunks(columns) {
+                    if ui.cursor().top() + row_height < visible.top()
+                        || ui.cursor().top() > visible.bottom()
+                    {
+                        ui.allocate_space(vec2(ui.available_width(), row_height));
+                        ui.add_space(22.0);
+                        continue;
+                    }
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 20.0;
-                        for item in row {
-                            self.card(ui, item, card_width, true, "grid");
+                        for &i in row {
+                            self.card(ui, &catalog.items[i], card_width, true, "grid");
                         }
                     });
                     ui.add_space(22.0);
@@ -2953,6 +3095,15 @@ impl Megalodon {
         // Actions: play (or the next episode of a series), restart, favourite, images.
         let mut x = rect.left() + gutter;
         let next_episode = series.then(|| self.next_episode_for_series()).flatten();
+        self.other_sources_button(
+            ui,
+            Rect::from_min_size(
+                pos2(rect.right() - gutter - 164., rect.top() + 100.),
+                vec2(164., 40.),
+            ),
+            &item,
+            next_episode.as_ref().map(|(ep, _)| ep),
+        );
         let primary_label = if series {
             next_episode.as_ref().map(|(episode, started)| {
                 let code = format!(
@@ -3085,7 +3236,7 @@ impl Megalodon {
         }
     }
     fn settings(&mut self, ui: &mut Ui) {
-        ui.add_space(112.0);
+        ui.add_space(100.0);
         let width = ui.available_width();
         let inset = ((width - 800.0) / 2.0).max(32.0);
         let area = Rect::from_min_max(
@@ -3094,10 +3245,9 @@ impl Megalodon {
         );
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
             ui.heading("Ajustes");
-            ui.add_space(24.0);
+            ui.add_space(14.0);
             self.profile_settings_ui(ui);
             self.connections_ui(ui);
-            ui.add_space(8.0);
             let providers: Vec<_> = self
                 .metadata
                 .settings
@@ -3120,7 +3270,7 @@ impl Megalodon {
                     Dialog::Experience,
                     "Reproducción y movimiento",
                     format!(
-                        "Movimiento {} · siguiente episodio {}",
+                        "Movimiento {} · avance {}",
                         if self.preferences.reduced_motion {
                             "reducido"
                         } else {
@@ -3142,25 +3292,25 @@ impl Megalodon {
                         providers.join(" · ")
                     },
                 ),
-                (
-                    Dialog::Updates,
-                    "Actualizaciones",
-                    if self.updates.release.is_some() {
-                        "Nueva versión disponible".into()
-                    } else {
-                        concat!("Megalodon ", env!("CARGO_PKG_VERSION")).into()
-                    },
-                ),
+                (Dialog::Addons, "Complementos", self.addons_summary()),
+                (Dialog::Updates, "Actualizaciones", self.update_summary()),
                 (
                     Dialog::Advanced,
                     "Más opciones",
                     "Abrir un vídeo y servicios locales".into(),
                 ),
             ];
-            for (dialog, title, summary) in rows {
-                if settings_row(ui, title, &summary, self.settings_dialog == Some(dialog)) {
-                    self.settings_dialog = Some(dialog);
-                }
+            let columns = if ui.available_width() >= 700.0 { 2 } else { 1 };
+            ui.spacing_mut().item_spacing.x = 16.;
+            for row in rows.chunks(columns) {
+                ui.columns(columns, |cols| {
+                    for (col, (dialog, title, summary)) in cols.iter_mut().zip(row) {
+                        if settings_row(col, title, summary, self.settings_dialog == Some(*dialog))
+                        {
+                            self.settings_dialog = Some(*dialog);
+                        }
+                    }
+                });
             }
         });
     }

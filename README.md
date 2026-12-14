@@ -14,6 +14,24 @@ También hay una versión portable (`.zip`): descomprímela y abre `Megalodon.ex
 
 Requisitos: Windows 10 u 11 de 64 bits.
 
+## Actualizaciones
+
+En **Ajustes → Actualizaciones**, elige cómo recibir nuevas versiones en este equipo.
+
+- **Avisar** es el valor inicial. Tú decides cuándo descargar y reiniciar.
+- **Instalar al cerrar** descarga la versión en segundo plano, comprueba su integridad y espera a que cierres Megalodon. La siguiente vez que lo abras ya tendrás los cambios. Puedes desactivarlo antes de salir para cancelar la instalación pendiente.
+- **Manual** consulta GitHub solo al pulsar **Buscar ahora**.
+
+Cada push a `main` que supera las pruebas y publica el instalador en GitHub Releases puede actualizar la aplicación instalada, incluso si conserva el número de versión. El equipo que reproduce los vídeos no necesita Git ni Rust. Las actualizaciones del programa no modifican tu copia del código fuente.
+
+## Complementos de vídeo
+
+En **Ajustes → Complementos**, pega el enlace HTTPS o `stremio://` de un `manifest.json`, comprueba el nombre y el dominio y añádelo a tu perfil. Puedes desactivarlo o quitarlo en el mismo panel.
+
+Abre la ficha de una película o de un episodio con identificador IMDb y entra en **Otras fuentes**. Elige un proveedor y después un vídeo. Solo el proveedor elegido recibe el identificador de la película o serie y, en su caso, los números de temporada y episodio. El enlace de configuración se guarda cifrado con Windows.
+
+Se admite el recurso `stream` del [protocolo de Stremio](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md) con vídeo directo por HTTPS. Esta versión no importa catálogos externos, torrents ni fuentes que requieran cabeceras especiales. Para pruebas locales se admite HTTP en el propio equipo.
+
 ## Conectar tu biblioteca
 
 Puedes conectar varias bibliotecas. Se gestionan en **Ajustes (engranaje) → Conexiones → Añadir conexión**, o desde el último paso del asistente.
@@ -109,7 +127,7 @@ MEGALODON_TMDB_TOKEN=...
 MEGALODON_FANART_KEY=...
 ```
 
-Las claves de compilación se pueden extraer del ejecutable. Evita distribuir esos binarios. El flujo de publicación de GitHub Actions compila sin claves de proveedores.
+Las claves de compilación se pueden extraer del ejecutable privado. El empaquetado normal con `package.ps1` y GitHub Actions excluye esas claves. `-SkipBuild` reutiliza los binarios existentes, así que reserva esa opción para pruebas locales.
 
 Más detalle: [escritorio](docs/DESKTOP.md), [conexiones](docs/CONNECTIONS.md), [distribución](docs/DISTRIBUTION.md), [terceros](docs/THIRD-PARTY.md).
 

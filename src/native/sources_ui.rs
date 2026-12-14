@@ -13,6 +13,8 @@ impl Megalodon {
         self.source_editor.busy = false;
     }
     pub(super) fn reset_library(&mut self, ctx: &Context) {
+        self.addons.reset();
+        self.library_index = Default::default();
         self.stop();
         self.source_cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -416,7 +418,7 @@ impl Megalodon {
     }
     pub(super) fn connections_ui(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Conexiones").size(21.0));
-        ui.add_space(12.0);
+        ui.add_space(6.0);
         if self.sources.entries.is_empty() {
             ui.label(RichText::new("Conecta una carpeta, Drive o tu servidor.").color(muted()));
         }
@@ -499,7 +501,7 @@ impl Megalodon {
                 self.source_editor.remove = Some(source.id.clone());
             }
         }
-        ui.add_space(12.0);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(184.0, 44.0), Sense::hover());
             if ctl::button(
@@ -520,7 +522,7 @@ impl Megalodon {
                 self.refresh(ui.ctx(), true);
             }
         });
-        ui.add_space(28.0);
+        ui.add_space(16.0);
     }
     pub(super) fn remove_source_dialog(&mut self, ctx: &Context, id: &str) {
         let Some(source) = self.sources.entries.iter().find(|s| s.id == id).cloned() else {
