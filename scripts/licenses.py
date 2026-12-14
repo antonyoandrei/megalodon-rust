@@ -20,6 +20,12 @@ if not linux:
     homes.insert(0, root / '.tools/cargo')
 registries = [registry for home in homes for registry in (home / 'registry/src').glob('*')]
 inventory = []
+index = destination / 'rust-dependencies.json'
+# A clean Windows build does not download all target-specific dependencies.
+# Preserve an existing notice only for the exact locked package and version.
+previous = {
+    (p['name'], p['version']): p for p in json.loads(index.read_text(encoding='utf-8'))
+} if index.is_file() else {}
 seen = set()
 for package in packages:
     name, version = package['name'], package['version']
@@ -30,6 +36,8 @@ for package in packages:
         continue
     source = next((reg / f'{name}-{version}' for reg in registries if (reg / f'{name}-{version}').is_dir()), None)
     if source is None:
+        if (name, version) in previous and (destination / 'rust' / f'{name}-{version}').is_dir():
+            inventory.append(previous[name, version])
         continue
     info = tomllib.loads((source / 'Cargo.toml').read_text())['package']
     inventory.append({key: info.get(key) for key in ['name', 'version', 'license', 'repository']})
@@ -38,7 +46,7 @@ for package in packages:
             target = destination / 'rust' / f'{name}-{version}' / path.name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
-(destination / 'rust-dependencies.json').write_text(json.dumps(inventory, indent=2), encoding='utf-8')
+index.write_text(json.dumps(inventory, indent=2), encoding='utf-8')
 if linux:
     print(f'Collected notices for {len(inventory)} Rust packages.')
     raise SystemExit(0)
