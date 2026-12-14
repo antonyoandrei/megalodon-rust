@@ -166,6 +166,19 @@ pub struct Playback {
     pub subtitles: Vec<(String, String, String)>,
 }
 
+/// Previewing a direct stream is read-only. Never ask the server to start
+/// playback or to transcode a video on pointer hover.
+pub fn preview_stream(config: &Config, id: &str) -> Option<(String, String)> {
+    if !valid_id(id) {
+        return None;
+    }
+    let url = format!("{}/Videos/{id}/stream?Static=true", config.base_url);
+    Some((
+        url,
+        format!("Authorization: MediaBrowser Token=\"{}\"", config.token),
+    ))
+}
+
 pub async fn prepare(
     library: &Library,
     user: &str,
@@ -351,6 +364,23 @@ fn default_volume() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_reads_the_video_without_a_session_or_credentials_in_the_url() {
+        let config = Config {
+            base_url: "https://example.test/library".into(),
+            user_id: None,
+            token: "test-token".into(),
+            port: 3210,
+        };
+        let (url, header) = preview_stream(&config, "episode1").unwrap();
+        assert_eq!(
+            url,
+            "https://example.test/library/Videos/episode1/stream?Static=true"
+        );
+        assert!(header.contains(&config.token));
+        assert!(preview_stream(&config, "../invalid").is_none());
+    }
+
     #[test]
     fn existing_profiles_keep_their_palette_until_they_pick_their_own() {
         let legacy = json!({"auto_next":true, "volume":42., "reduced_motion":false});

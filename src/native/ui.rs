@@ -38,44 +38,21 @@ fn page_gutter(width: f32) -> f32 {
     (width * 0.047).clamp(28., 100.).round()
 }
 
-fn resume_columns(usable: f32) -> f32 {
-    ((usable + 20.) / 552.).round().max(1.)
-}
 fn resume_height(width: f32) -> f32 {
-    (width * 0.282).clamp(150., 195.)
+    (width * 0.525).clamp(150., 218.)
 }
 
-/// One small colour sample at upload time, independent of theme and hover.
-pub(super) fn image_tone(image: &ColorImage) -> Option<Color32> {
-    let [w, h] = image.size;
-    if w < h || w < 64 {
-        return None;
+/// A new hover can choose any cached scene except the one just shown.
+fn preview_pick(ready: &[usize], previous: Option<usize>, seed: usize) -> Option<usize> {
+    let count = ready.iter().filter(|&&slot| Some(slot) != previous).count();
+    if count == 0 {
+        return ready.first().copied();
     }
-    let mut total = Vec2::ZERO;
-    let mut blue = 0.;
-    let mut n = 0.;
-    for row in 0..6 {
-        for col in 0..10 {
-            let pixel = image[(w * (2 * col + 1) / 20, h * (2 * row + 1) / 12)];
-            if pixel.a() < 200 {
-                continue;
-            }
-            let (r, g, b) = (pixel.r() as f32, pixel.g() as f32, pixel.b() as f32);
-            let weight = 1. + (r.max(g).max(b) - r.min(g).min(b)) / 40.;
-            total += vec2(r, g) * weight;
-            blue += b * weight;
-            n += weight;
-        }
-    }
-    if n == 0. {
-        return None;
-    }
-    let scale = 78. / total.x.max(total.y).max(blue).max(84. * n);
-    Some(Color32::from_rgb(
-        (total.x * scale) as u8,
-        (total.y * scale) as u8,
-        (blue * scale) as u8,
-    ))
+    ready
+        .iter()
+        .copied()
+        .filter(|&slot| Some(slot) != previous)
+        .nth(seed % count)
 }
 fn rail_columns(usable: f32, poster: bool) -> f32 {
     let scale = smooth((usable - 1250.) / 950.);
@@ -156,6 +133,7 @@ pub(super) struct LibraryIndex {
     featured: Arc<[Item]>,
     movies: Arc<[Item]>,
     series: Arc<[Item]>,
+    by_id: HashMap<String, usize>,
     genres: Vec<String>,
     search_keys: Vec<String>,
     filter: Option<(Page, String, String, usize)>,
@@ -188,9 +166,40 @@ impl LibraryIndex {
             featured: featured_items(&latest).into(),
             movies: rail("Movie"),
             series: rail("Series"),
+            by_id: catalog
+                .items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (item.id.clone(), index))
+                .collect(),
             genres: catalog.genres().into_keys().collect(),
             ..Default::default()
         };
+    }
+
+    /// Only the background belongs to the series. Playback and the hover
+    /// preview must always use the exact episode from the user's history.
+    fn resume_cover<'a>(&mut self, catalog: &'a Arc<Catalog>, item: &'a Item) -> &'a Item {
+        self.sync(catalog);
+        let id = if item.kind == "Episode" {
+            let Some(series) = item.series_id.as_deref().filter(|id| !id.is_empty()) else {
+                return item;
+            };
+            series
+        } else {
+            &item.id
+        };
+        self.by_id
+            .get(id)
+            .and_then(|&i| catalog.items.get(i))
+            .filter(|entry| {
+                if item.kind == "Episode" {
+                    entry.kind == "Series"
+                } else {
+                    entry.kind == item.kind
+                }
+            })
+            .unwrap_or(item)
     }
 
     fn results(
@@ -567,17 +576,24 @@ pub(super) fn stage_light(painter: &Painter, r: Rect, base: Color32, radius: f32
     }
     painter.add(Shape::mesh(mesh));
 }
-fn fade_to_surface(painter: &Painter, rect: Rect, color: Color32) {
+/// Leave faces and highlights clear above the captions. Follow the lower
+/// corners of the image so the shadow never spills onto the shelf.
+fn resume_shade(painter: &Painter, rect: Rect) {
+    const STEPS: u32 = 28;
     let mut mesh = Mesh::default();
-    const STEPS: u32 = 14;
     mesh.vertices.reserve((2 * (STEPS + 1)) as usize);
     mesh.indices.reserve((6 * STEPS) as usize);
+    let extent = (rect.height() - 12.).min(146.);
     for i in 0..=STEPS {
-        let t = i as f32 / STEPS as f32;
-        let x = rect.left() + t * rect.width();
-        let c = color.gamma_multiply(smooth(t));
-        mesh.colored_vertex(pos2(x, rect.top()), c);
-        mesh.colored_vertex(pos2(x, rect.bottom()), c);
+        let v = i as f32 / STEPS as f32;
+        let distance = extent * (1. - v).powi(2);
+        let y = rect.bottom() - distance;
+        let d = (12. - distance).max(0.);
+        let dx = 12. - (144. - d * d).max(0.).sqrt();
+        let opacity = smooth((extent - distance) / (extent - 24.));
+        let color = Color32::from_black_alpha((opacity * 233.) as u8);
+        mesh.colored_vertex(pos2(rect.left() + dx, y), color);
+        mesh.colored_vertex(pos2(rect.right() - dx, y), color);
         if i > 0 {
             let k = 2 * i;
             mesh.add_triangle(k - 2, k - 1, k);
@@ -587,6 +603,64 @@ fn fade_to_surface(painter: &Painter, rect: Rect, color: Color32) {
     painter.add(Shape::mesh(mesh));
 }
 
+fn resume_time(item: &Item) -> Option<String> {
+    remaining(item).map(|time| {
+        if time == "1 min" {
+            "Queda 1 min".into()
+        } else {
+            format!("Quedan {time}")
+        }
+    })
+}
+
+fn resume_caption(ui: &Ui, r: Rect, item: &Item, title: &str, episode: &str) {
+    let brush = ui.painter();
+    resume_shade(brush, r);
+    let pad = (r.width() * 0.045).clamp(14., 19.);
+    let width = r.width() - 2. * pad;
+    let x = r.left() + pad;
+    let time = resume_time(item);
+    let secondary = if episode.is_empty() {
+        time.as_deref().unwrap_or("")
+    } else {
+        episode
+    };
+    let has_line = !secondary.is_empty();
+    let title_bottom = r.bottom() - if has_line { 44. } else { 23. };
+    let right = if !episode.is_empty()
+        && let Some(label) = time.as_deref()
+    {
+        let bounds = brush.text(
+            pos2(r.right() - pad, title_bottom - 2.),
+            Align2::RIGHT_BOTTOM,
+            label,
+            FontId::proportional(13.),
+            Color32::from_gray(232),
+        );
+        bounds.width() + 10.
+    } else {
+        0.
+    };
+    let name = paragraph(ui, title, width - right, 19.5, Color32::WHITE, 1);
+    brush.galley(pos2(x, title_bottom - name.size().y), name, Color32::WHITE);
+    if has_line {
+        let ink = Color32::from_gray(230);
+        let line = paragraph(ui, secondary, width, 14., ink, 1);
+        brush.galley(pos2(x, r.bottom() - 23. - line.size().y), line, ink);
+    }
+    if time.is_some()
+        && let (Some(data), Some(total)) = (&item.user_data, item.run_time_ticks)
+    {
+        let track = Rect::from_min_size(pos2(x, r.bottom() - 15.), vec2(width, 3.));
+        let fraction = (data.playback_position_ticks as f32 / total as f32).clamp(0., 1.);
+        brush.rect_filled(track, 2, Color32::from_white_alpha(70));
+        brush.rect_filled(
+            Rect::from_min_size(track.min, vec2((width * fraction).max(3.), 3.)),
+            2,
+            ctl::palette().primary,
+        );
+    }
+}
 fn backdrop(ui: &mut Ui, texture: &TextureHandle, rect: Rect, opacity: f32) {
     let mut canvas = ui.new_child(UiBuilder::new().max_rect(rect));
     canvas.set_clip_rect(ui.clip_rect().intersect(rect));
@@ -790,13 +864,52 @@ mod layout_tests {
     use super::*;
 
     #[test]
+    fn series_art_stays_independent_of_the_playable_episode() {
+        let mut catalog = Arc::new(Catalog {
+            items: vec![Item {
+                id: "series".into(),
+                kind: "Series".into(),
+                backdrop_image_tags: vec!["wide".into()],
+                ..Default::default()
+            }],
+            user: Default::default(),
+            server_name: String::new(),
+            loaded: Instant::now(),
+        });
+        let episode = Item {
+            kind: "Episode".into(),
+            id: "episode".into(),
+            series_id: Some("series".into()),
+            image_tags: HashMap::from([("Primary".into(), "still".into())]),
+            ..Default::default()
+        };
+        let mut index = LibraryIndex::default();
+        let art = index.resume_cover(&catalog, &episode);
+        assert_eq!(art.id, "series");
+        assert_eq!(art.art_kind(), "Backdrop");
+        assert_eq!(episode.id, "episode");
+        Arc::make_mut(&mut catalog).items.clear();
+        assert_eq!(index.resume_cover(&catalog, &episode).id, "episode");
+    }
+
+    #[test]
+    fn hover_varies_available_frames_and_handles_an_empty_cache() {
+        assert_eq!(preview_pick(&[], None, 1), None);
+        assert_eq!(preview_pick(&[2], Some(2), 3), Some(2));
+        let picks: Vec<_> = (0..4)
+            .map(|i| preview_pick(&[0, 2, 3], Some(2), i))
+            .collect();
+        assert_eq!(picks, vec![Some(0), Some(3), Some(0), Some(3)]);
+    }
+
+    #[test]
     fn start_screen_keeps_room_for_readable_cards_and_controls() {
         for w in 640..=3440 {
             let width = w as f32;
             let usable = width - 2. * page_gutter(width);
-            let card = (usable + 20.) / resume_columns(usable) - 20.;
+            let card = (usable + 20.) / rail_columns(usable, false) - 20.;
             let poster = (usable + 20.) / rail_columns(usable, true) - 20.;
-            assert!((390.0..=810.0).contains(&card), "{w}: {card}");
+            assert!((275.0..=435.0).contains(&card), "{w}: {card}");
             assert!((135.0..=195.0).contains(&poster), "{w}: {poster}");
             for viewport in [540., 800., 1080., 1392., 2160.] {
                 let height = hero_height(viewport, width);
@@ -809,7 +922,7 @@ mod layout_tests {
                 assert!(height <= 735.);
             }
         }
-        assert_eq!(resume_columns(1160.), 2.);
+        assert_eq!(rail_columns(1160., false), 3.);
         assert_eq!(rail_columns(2360., true), 12.);
     }
 
@@ -1089,7 +1202,7 @@ impl Megalodon {
             6,
             animated,
         );
-        let columns = resume_columns(width - 2.0 * gutter) as usize;
+        let columns = rail_columns(width - 2.0 * gutter, false) as usize;
         let card = (width - 2.0 * gutter - 20.0 * (columns - 1) as f32) / columns as f32;
         let h = resume_height(card);
         let (row, _) = ui.allocate_exact_size(vec2(width, h + 8.), Sense::hover());
@@ -2200,15 +2313,10 @@ impl Megalodon {
         if items.is_empty() {
             return;
         }
-        let resume = label == "Seguir viendo";
         let width = ui.available_width();
         let gutter = page_gutter(width);
         let usable = width - 2. * gutter;
-        let columns = if resume {
-            resume_columns(usable)
-        } else {
-            rail_columns(usable, poster)
-        };
+        let columns = rail_columns(usable, poster);
         let card_width = (usable - 20. * (columns - 1.)) / columns;
         let stride = columns * (card_width + 20.);
         let (heading, _) = ui.allocate_exact_size(vec2(width, 44.), Sense::hover());
@@ -2372,6 +2480,56 @@ impl Megalodon {
         }
         ui.add_space(10.0);
     }
+    fn resume_preview(
+        &mut self,
+        ui: &mut Ui,
+        item: &Item,
+        response: &Response,
+        art: Rect,
+        hover: f32,
+    ) {
+        let hovered = response.hovered() || response.has_focus();
+        let key = response.id.with(("video-preview", self.session_epoch));
+        let slot_id = key.with("slot");
+        let request = key.with("request");
+        let prior = ui.data(|d| d.get_temp::<u64>(request));
+        let revision = self.metadata.frame_revision;
+        // Avoid opening a video stream when the pointer just crosses the row.
+        let active = hovered && hover >= 0.75;
+        if !hovered {
+            if prior.is_some() {
+                ui.data_mut(|d| d.remove::<u64>(request));
+            }
+        } else if active
+            && (prior.is_none()
+                || (prior != Some(revision) && ui.data(|d| d.get_temp::<usize>(slot_id)).is_none()))
+        {
+            let ready = self.ready_frames(ui.ctx(), item);
+            let last = ui.data(|d| d.get_temp::<usize>(slot_id));
+            let seed = getrandom::u32().unwrap_or(self.frame as u32) as usize;
+            ui.data_mut(|d| {
+                d.insert_temp(request, revision);
+                if let Some(slot) = preview_pick(&ready, last, seed) {
+                    d.insert_temp(slot_id, slot);
+                } else {
+                    d.remove::<usize>(slot_id);
+                }
+            });
+        }
+        let frame = if hover > 0.0 || hovered {
+            ui.data(|d| d.get_temp::<usize>(slot_id))
+                .and_then(|slot| self.frame_texture(ui.ctx(), item, slot))
+        } else {
+            None
+        };
+        let reveal = ctl::motion(ui.ctx(), key.with("fade"), active && frame.is_some(), 0.15);
+        if let Some(frame) = frame
+            && reveal > 0.0
+        {
+            image_cover_at(ui, &frame, art, 12, reveal, vec2(0.5, 0.35));
+        }
+    }
+
     fn card(&mut self, ui: &mut Ui, item: &Item, width: f32, poster: bool, row: &str) {
         let resume = row == "Seguir viendo";
         let height = if resume {
@@ -2393,24 +2551,23 @@ impl Megalodon {
             return;
         }
         let (title, metadata) = card_copy(item);
-        let text_width = if resume { width * 0.49 - 44. } else { width };
-        let title_galley = paragraph(
-            ui,
-            title,
-            text_width,
-            if resume { 19. } else { 16. },
-            text_color(),
-            if poster || resume { 2 } else { 1 },
-        );
+        let title_galley = (!resume).then(|| {
+            paragraph(
+                ui,
+                title,
+                width,
+                16.,
+                text_color(),
+                if poster { 2 } else { 1 },
+            )
+        });
         let hit = Rect::from_min_size(
             rect.min,
             vec2(
                 width,
-                if resume {
-                    height + 4.
-                } else {
-                    height + 18. + title_galley.size().y
-                },
+                title_galley
+                    .as_ref()
+                    .map_or(height + 4., |g| height + 18. + g.size().y),
             ),
         );
         let menu_was_open = Popup::is_any_open(ui.ctx());
@@ -2422,10 +2579,15 @@ impl Megalodon {
                 WidgetType::Button,
                 true,
                 if resume {
-                    let time = remaining(item)
-                        .map(|s| format!(", quedan {s}"))
-                        .unwrap_or_default();
-                    format!("Reproducir {title} {metadata}{time}")
+                    let time = resume_time(item).unwrap_or_default();
+                    format!(
+                        "Reproducir {}",
+                        [title, metadata.as_str(), time.as_str()]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
                 } else if metadata.is_empty() {
                     title.to_owned()
                 } else {
@@ -2447,153 +2609,66 @@ impl Megalodon {
             };
             let image_rect =
                 Rect::from_min_size(rect.min + vec2(0.0, 4.0 - lift), vec2(width, height));
-            let kind = if poster { "Primary" } else { item.art_kind() };
-            let art = if resume {
-                Rect::from_min_size(image_rect.min, vec2(width * 0.55, height))
+            let catalog = if resume { self.catalog.clone() } else { None };
+            let cover = catalog
+                .as_ref()
+                .map_or(item, |lib| self.library_index.resume_cover(lib, item));
+            let kind = if poster {
+                "Primary"
+            } else if resume && cover.kind == "Episode" {
+                "Backdrop"
             } else {
-                image_rect
+                cover.art_kind()
             };
-            let texture = self.artwork(ui.ctx(), item, kind, art.width().ceil() as u32);
-            let alpha = texture
-                .as_ref()
-                .map_or(0., |tex| self.image_alpha(ui.ctx(), tex));
-            let tone = texture
-                .as_ref()
-                .and_then(|tex| self.images.get(&tex.name()))
-                .and_then(|s| s.tone);
-            let base = screen().lerp_to_gamma(tone.unwrap_or(screen()), 0.42 * alpha);
-            if resume {
-                ui.painter().rect_filled(image_rect, 14, base);
+            let width_px = width.ceil() as u32;
+            let mut active_kind = kind;
+            let mut texture = self.artwork(ui.ctx(), cover, kind, width_px);
+            if resume
+                && cover.kind != "Episode"
+                && texture.is_none()
+                && self.artwork_failed(cover, kind)
+            {
+                for fallback in ["Thumb", "Primary"] {
+                    if fallback == kind || !cover.image_tags.contains_key(fallback) {
+                        continue;
+                    }
+                    active_kind = fallback;
+                    texture = self.artwork(ui.ctx(), cover, fallback, width_px);
+                    if texture.is_some() || !self.artwork_failed(cover, fallback) {
+                        break;
+                    }
+                }
             }
             if let Some(texture) = texture {
-                if alpha < 1. && !resume {
-                    skeleton(ui, art, 12, false);
+                let alpha = self.image_alpha(ui.ctx(), &texture);
+                if alpha < 1. {
+                    skeleton(ui, image_rect, 12, false);
                 }
-                image_cover(ui, &texture, art, 12, alpha);
+                let focus_y = if resume { 0.32 } else { 0.5 };
+                paint_cover(
+                    ui.painter(),
+                    &texture,
+                    image_rect,
+                    12,
+                    alpha,
+                    vec2(0.5, focus_y),
+                );
             } else {
-                self.placeholder(ui, item, kind, art.width().ceil() as u32, art, 12);
+                self.placeholder(ui, cover, active_kind, width_px, image_rect, 12);
             }
             if resume {
-                let hovered = response.hovered() || response.has_focus();
-                let slot_id = response.id.with("frame-slot");
-                let request = response.id.with("frame-request");
-                let prior = ui.data(|d| d.get_temp::<u64>(request));
-                let revision = self.metadata.frame_revision;
-                // Probe on entry only. If the decoder was busy, retry on completion.
-                if !hovered {
-                    ui.data_mut(|d| d.remove::<u64>(request));
-                } else if prior.is_none()
-                    || (prior != Some(revision)
-                        && ui.data(|d| d.get_temp::<usize>(slot_id)).is_none())
-                {
-                    let ready = self.ready_frames(ui.ctx(), item);
-                    ui.data_mut(|d| {
-                        d.insert_temp(request, revision);
-                        d.remove::<usize>(slot_id);
-                    });
-                    if !ready.is_empty() {
-                        let pick = ready[(ui.input(|i| i.time) * 1000.) as usize % ready.len()];
-                        ui.data_mut(|d| d.insert_temp(slot_id, pick));
-                    }
-                }
-                let frame = if hover > 0.0 || hovered {
-                    ui.data(|d| d.get_temp::<usize>(slot_id))
-                        .and_then(|slot| self.frame_texture(ui.ctx(), item, slot))
-                } else {
-                    None
-                };
-                let reveal = ctl::motion(
-                    ui.ctx(),
-                    response.id.with("frame"),
-                    hovered && frame.is_some(),
-                    0.15,
-                );
-                if let Some(frame) = frame
-                    && reveal > 0.0
-                {
-                    image_cover(ui, &frame, art, 12, reveal);
-                }
-                // Dissolve the frame into its own sampled colour, keeping a solid
-                // reading area for long episode titles on very bright stills.
-                let fade_left = image_rect.left() + width * 0.28;
-                let fade_right = art.right() - 12.;
-                fade_to_surface(
-                    ui.painter(),
-                    Rect::from_min_max(
-                        pos2(fade_left, image_rect.top()),
-                        pos2(fade_right, image_rect.bottom()),
-                    ),
-                    base,
-                );
-                ui.painter().rect_filled(
-                    Rect::from_min_size(art.right_top() - vec2(12., 0.), vec2(13., height)),
-                    0,
-                    base,
-                );
-                let left = image_rect.left() + width * 0.51;
-                let metadata_galley = paragraph(ui, &metadata, width * 0.49 - 24., 14., muted(), 2);
-                let subtitle_h = if metadata.is_empty() {
-                    0.
-                } else {
-                    metadata_galley.size().y + 4.
-                };
-                let time = remaining(item);
-                let progress_h = if time.is_some() { 34. } else { 0. };
-                let y = (image_rect.center().y
-                    - (title_galley.size().y + subtitle_h + progress_h) * 0.5)
-                    .max(image_rect.top() + 10.);
-                ui.painter()
-                    .galley(pos2(left, y), title_galley.clone(), text_color());
-                if !metadata.is_empty() {
-                    ui.painter().galley(
-                        pos2(left, y + title_galley.size().y + 4.),
-                        metadata_galley,
-                        muted(),
-                    );
-                }
-                if let Some(time) = time {
-                    let label = if time == "1 min" {
-                        "Queda 1 min".into()
-                    } else {
-                        format!("Quedan {time}")
-                    };
-                    let bottom = (y + title_galley.size().y + subtitle_h + 36.)
-                        .min(image_rect.bottom() - 14.);
-                    ui.painter().text(
-                        pos2(left, bottom - 10.),
-                        Align2::LEFT_BOTTOM,
-                        label,
-                        FontId::proportional(13.5),
-                        muted(),
-                    );
-                    if let (Some(data), Some(total)) =
-                        (&item.user_data, item.run_time_ticks.filter(|n| *n > 0))
-                    {
-                        let track = Rect::from_min_size(
-                            pos2(left, bottom),
-                            vec2(image_rect.right() - left - 22., 3.),
-                        );
-                        ui.painter()
-                            .rect_filled(track, 2, Color32::from_white_alpha(49));
-                        let fraction =
-                            (data.playback_position_ticks as f32 / total as f32).clamp(0., 1.);
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(track.min, vec2(track.width() * fraction, 3.)),
-                            2,
-                            ctl::palette().primary,
-                        );
-                    }
-                }
+                self.resume_preview(ui, item, &response, image_rect, hover);
+                resume_caption(ui, image_rect, item, title, &metadata);
                 if hover > 0. {
-                    let center = image_rect.left_center() + vec2(width * 0.222, 0.);
+                    let center = image_rect.left_top() + vec2(28., 26.);
                     ui.painter().circle_filled(
                         center,
-                        24.,
-                        Color32::from_black_alpha((175. * hover) as u8),
+                        16.,
+                        Color32::from_black_alpha((155. * hover) as u8),
                     );
                     ctl::icon(
                         ui.painter(),
-                        Rect::from_center_size(center, Vec2::splat(25.)),
+                        Rect::from_center_size(center, Vec2::splat(18.)),
                         Icon::Play,
                         Color32::WHITE.gamma_multiply(hover),
                     );
@@ -2601,9 +2676,12 @@ impl Megalodon {
                 // Artwork arriving asynchronously changes layout auto-ids. Anchor the
                 // menu to its source row and item for the whole interaction.
                 let mut menu_ui = ui.new_child(UiBuilder::new().id(response.id.with("menu")));
+                let center = image_rect.right_top() + vec2(-26., 26.);
+                ui.painter()
+                    .circle_filled(center, 15., Color32::from_black_alpha(138));
                 let more = ctl::icon_button(
                     &mut menu_ui,
-                    Rect::from_min_size(image_rect.right_top() + vec2(-45., 2.), Vec2::splat(42.)),
+                    Rect::from_center_size(center, Vec2::splat(42.)),
                     Icon::More,
                     &format!("Opciones de {title}"),
                     false,
@@ -2642,7 +2720,7 @@ impl Megalodon {
                     StrokeKind::Outside,
                 );
             }
-            if !resume {
+            if let Some(title_galley) = title_galley {
                 ui.painter().galley(
                     pos2(rect.left(), image_rect.bottom() + 10.),
                     title_galley,

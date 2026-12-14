@@ -117,7 +117,7 @@ La barra de navegación muestra únicamente el símbolo, centrado en 48 px, sin 
 
 El fotograma domina Inicio. La navegación, la ficha del destacado y los carruseles comparten márgenes de entre 28 y 100 px. El espacio del destacado se mantiene durante la rotación. En ventanas estrechas, las miniaturas bajan a su propia fila. En pantallas grandes la sinopsis puede ocupar tres líneas y la altura del destacado tiene un límite de 735 px.
 
-«Seguir viendo» integra el fotograma y su color en una sola pieza. A la derecha van el título, los datos reales del episodio, el tiempo restante y el avance. El encabezado con flecha abre la sección. Los botones de desplazamiento aparecen cuando hay más elementos que espacio disponible.
+«Seguir viendo» usa la misma anchura de imagen que «Tus series». En reposo se ve el fondo de la serie o la película. El puntero y el foco de teclado revelan un fotograma al azar del archivo correspondiente, con un fundido de 150 ms. El título, el episodio y el progreso permanecen fijos sobre una sombra inferior. El encabezado con flecha abre la sección. Los botones de desplazamiento aparecen cuando hay más elementos que espacio disponible.
 
 Cada perfil conserva su tema. La vista previa muestra el mismo fotograma al recorrer las seis opciones con el puntero o el teclado. El color cambia en 260 ms y respeta el movimiento reducido. La familia de fuentes se carga una sola vez. Los títulos usan negrita, los controles seminegrita y las sinopsis peso normal.
 

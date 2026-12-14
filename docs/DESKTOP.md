@@ -23,6 +23,8 @@ En **Ajustes → Apariencia**, pasa el puntero por las muestras o recórrelas co
 
 ## Reproducir
 
+En **Seguir viendo**, la tarjeta usa la imagen de la película o serie. Pasa el puntero o enfoca la tarjeta con el teclado para ver un fotograma del vídeo. Megalodon guarda hasta cuatro por archivo en este equipo. Si el vídeo tarda en responder o la fuente no permite la vista previa, se mantiene la imagen de la biblioteca.
+
 - Pulsa Reproducir. Si hay progreso, puedes reanudar o empezar de nuevo en la ficha.
 - Archivos locales: arrastra el vídeo a la ventana, usa la ruta en Ajustes o ejecuta `Megalodon.exe --open "C:\Videos\pelicula.mkv"`.
 - Espacio pausa. Izquierda y derecha saltan diez segundos. M silencia. F activa pantalla completa. Escape sale de pantalla completa o vuelve a la biblioteca.

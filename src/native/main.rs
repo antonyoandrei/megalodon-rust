@@ -56,7 +56,7 @@ enum Message {
     Metadata(u64, metadata::Patch),
     ArtUploaded(String, String, Result<std::path::PathBuf, String>),
     AvatarUploaded(Result<files::LibraryAvatar, String>),
-    FrameReady(String, Result<(), String>),
+    FrameReady(u64, String, Result<(), String>),
     DriveWrites(Result<(), String>),
     TmdbStatus(u64, String),
     MetadataDone(u64, Result<usize, String>),
@@ -79,7 +79,6 @@ enum Message {
     Handoff(u64, Result<casting::Relay, String>),
 }
 struct ImageSlot {
-    tone: Option<Color32>,
     texture: Option<TextureHandle>,
     /// A tiny, softly interpolated copy of portrait art for cinematic hero backgrounds.
     ambient: Option<TextureHandle>,
@@ -805,7 +804,10 @@ impl Megalodon {
                     }
                 }
                 Message::AvatarUploaded(result) => self.avatar_uploaded(result),
-                Message::FrameReady(id, result) => {
+                Message::FrameReady(epoch, id, result) => {
+                    if epoch != self.session_epoch {
+                        continue;
+                    }
                     self.metadata.frame_revision = self.metadata.frame_revision.wrapping_add(1);
                     if result.is_ok() {
                         self.metadata.frames.remove(&id);
@@ -1090,7 +1092,6 @@ impl Megalodon {
                     if let Some(slot) = self.images.get_mut(&key) {
                         match result {
                             Ok(image) => {
-                                slot.tone = ui::image_tone(&image);
                                 slot.ambient = ui::ambient_image(&image).map(|small| {
                                     ctx.load_texture(
                                         format!("{key}#ambient"),
@@ -1232,7 +1233,6 @@ impl Megalodon {
         self.images.insert(
             url.clone(),
             ImageSlot {
-                tone: None,
                 texture: None,
                 ambient: None,
                 failed: false,

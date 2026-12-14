@@ -20,6 +20,7 @@ impl Megalodon {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.source_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.session_epoch = self.session_epoch.wrapping_add(1);
+        self.metadata.frames.clear();
         self.metadata.patches.clear();
         self.metadata.uploads.clear();
         self.metadata.uploading = None;
@@ -322,7 +323,7 @@ impl Megalodon {
         cache: std::path::PathBuf,
         width: u32,
     ) -> Option<TextureHandle> {
-        let files = self.files.as_ref()?.clone();
+        let stream = self.files.as_ref().and_then(|files| files.stream.clone());
         if let Some(slot) = self.images.get_mut(&key) {
             slot.touched = self.frame;
             return slot.texture.clone();
@@ -330,7 +331,6 @@ impl Megalodon {
         self.images.insert(
             key.clone(),
             ImageSlot {
-                tone: None,
                 texture: None,
                 ambient: None,
                 failed: false,
@@ -347,7 +347,7 @@ impl Megalodon {
             let result = async {
                 let bytes = if let Ok(bytes) = tokio::fs::read(&cache).await {
                     bytes
-                } else if !local && let Some(stream) = &files.stream {
+                } else if !local && let Some(stream) = &stream {
                     let auth = stream
                         .header
                         .strip_prefix("Authorization: ")
@@ -400,7 +400,7 @@ impl Megalodon {
                     .map_err(|_| "Imagen no disponible")?;
                 tokio::task::spawn_blocking(move || {
                     let image = decode_fit(&bytes, width)?;
-                    if files.stream.is_some() && !local && !cache.exists() {
+                    if stream.is_some() && !local && !cache.exists() {
                         if let Some(parent) = cache.parent() {
                             let _ = std::fs::create_dir_all(parent);
                         }
@@ -974,13 +974,15 @@ impl Megalodon {
             ctx.request_repaint();
         });
     }
-    /// A frame from inside the video (at a fixed, title-specific point between 20 %
-    /// and 70 %), extracted once in the background and kept on disk.
-    /// Frames kept per title for the Seguir viendo hover.
+    /// One set of cached video frames per source and playable item.
     pub(super) const FRAME_SLOTS: usize = 4;
     fn frame_path(&self, item: &Item, slot: usize) -> Option<std::path::PathBuf> {
-        let files = self.files.as_ref()?;
-        let id = sources::stable_id(&format!("{}|{}", files.source.id, item.id));
+        let scope = if let Some(files) = &self.files {
+            files.source.id.as_str()
+        } else {
+            self.library.as_ref()?.config.base_url.as_str()
+        };
+        let id = sources::stable_id(&format!("{scope}|{}", item.id));
         Some(
             data::data_dir()
                 .join("frames")
@@ -990,9 +992,6 @@ impl Megalodon {
     /// Slots already on disk; missing ones are extracted in the background, one
     /// title and one frame at a time, at spread-out points of the video.
     pub(super) fn ready_frames(&mut self, ctx: &Context, item: &Item) -> Vec<usize> {
-        let Some(files) = self.files.clone() else {
-            return vec![];
-        };
         let ready: Vec<usize> = (0..Self::FRAME_SLOTS)
             .filter(|slot| self.frame_path(item, *slot).is_some_and(|p| p.is_file()))
             .collect();
@@ -1012,7 +1011,18 @@ impl Megalodon {
         let Some(path) = self.frame_path(item, slot) else {
             return ready;
         };
-        let Ok(playback) = files.playback(item.clone(), 0.0) else {
+        let (url, headers) = if let Some(files) = &self.files {
+            let Ok(playback) = files.playback(item.clone(), 0.0) else {
+                return ready;
+            };
+            (playback.url, playback.headers)
+        } else if let Some(library) = &self.library {
+            // Direct reads never open a playback session or report progress.
+            let Some(stream) = data::preview_stream(&library.config, &item.id) else {
+                return ready;
+            };
+            stream
+        } else {
             return ready;
         };
         let key = format!("{}#{slot}", item.id);
@@ -1027,19 +1037,14 @@ impl Megalodon {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let cancel = self.source_cancel.clone();
+        let epoch = self.session_epoch;
         self.rt.spawn_blocking(move || {
             let result = std::fs::create_dir_all(path.parent().unwrap())
                 .map_err(|_| "No se pudo preparar el fotograma.".to_owned())
                 .and_then(|_| {
-                    player::Player::extract_frame(
-                        &playback.url,
-                        &playback.headers,
-                        percent,
-                        &path,
-                        &cancel,
-                    )
+                    player::Player::extract_frame(&url, &headers, percent, &path, &cancel)
                 });
-            let _ = tx.send(Message::FrameReady(key, result));
+            let _ = tx.send(Message::FrameReady(epoch, key, result));
             ctx.request_repaint();
         });
         ready
@@ -1054,7 +1059,7 @@ impl Megalodon {
         let width = artwork_width(ctx, 720);
         self.load_library_image(
             ctx,
-            format!("frame:{}:{slot}", item.id),
+            format!("frame:{}:{}:{slot}", self.session_epoch, item.id),
             path.to_string_lossy().into_owned(),
             true,
             path,
