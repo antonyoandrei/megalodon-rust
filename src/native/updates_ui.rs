@@ -153,6 +153,11 @@ impl Megalodon {
         let _verified = package.verified_file()?;
         self.metadata.settings.preserve_provider_access()?;
         let mut command = std::process::Command::new(&package.path);
+        // The Windows shortcut starts us in Programs/Megalodon. Passing that
+        // directory to the updater would keep it locked even after we exit.
+        if let Some(folder) = package.path.parent() {
+            command.current_dir(folder);
+        }
         command.args(["--update", "--wait-pid", &std::process::id().to_string()]);
         if !restart {
             command.arg("--no-restart");

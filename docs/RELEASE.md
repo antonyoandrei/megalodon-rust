@@ -1,8 +1,13 @@
-## Megalodon 0.3.8 para Windows x64
+## Megalodon 0.3.9 para Windows x64
 
-Descarga **Megalodon-0.3.8-windows-x64-setup.exe** para instalar o actualizar. Se conservan tus perfiles, el historial y las conexiones. Si prefieres la edición portátil, descomprime el archivo que termina en `-portable.zip` y abre `Megalodon.exe`.
+Descarga **Megalodon-0.3.9-windows-x64-setup.exe** para instalar o actualizar. Se conservan tus perfiles, el historial y las conexiones. Si prefieres la edición portátil, descomprime el archivo que termina en `-portable.zip` y abre `Megalodon.exe`.
 
-### Novedades
+### Correcciones de esta versión
+
+- Las esquinas de las imágenes en Apariencia y Seguir viendo ya no dejan pasar puntos claros entre la foto y el degradado al cambiar de tema.
+- El instalador libera la carpeta de Megalodon antes de sustituirla en Windows, incluso si una versión anterior inició la actualización desde esa misma carpeta.
+
+### Novedades recientes
 
 - **Seguir viendo** muestra el fondo de la película o serie. Al pasar el ratón o enfocar la tarjeta, aparece un fotograma al azar del archivo si está disponible. El título, el episodio y el progreso permanecen en su sitio.
 - **Inicio** da más espacio al fotograma, ajusta la escala de textos y carteles en pantallas grandes y suaviza las transiciones entre destacados.

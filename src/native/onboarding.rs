@@ -3,6 +3,7 @@
 use super::controls::{self as ctl, ButtonStyle, Icon};
 use super::profile_ui::paint_avatar;
 use super::*;
+use egui::emath::GuiRounding;
 
 pub(super) const STEPS: usize = 4;
 
@@ -141,7 +142,8 @@ impl Megalodon {
 
         let art = self.preview_artwork(ui.ctx());
         let brush = ui.painter();
-        brush.rect_filled(r, 14, p.cinema);
+        let r = r.round_to_pixels(brush.pixels_per_point());
+        brush.rect_filled(r, 0, p.cinema);
         if let Some((tex, wide)) = art {
             let canvas = if wide {
                 r
@@ -152,12 +154,13 @@ impl Megalodon {
                 brush,
                 &tex,
                 canvas,
-                14,
+                0,
                 self.image_alpha(ui.ctx(), &tex),
                 vec2(0.5, 0.30),
             );
         }
-        ui::stage_light(brush, r, p.cinema, 14.);
+        ui::stage_light(brush, r, p.cinema);
+        ui::mask_corners(brush, r, 14, ctl::palette().menu);
         let left = r.left() + 26.;
         let symbol = Rect::from_min_size(pos2(left - 2., r.top() + 21.), Vec2::splat(40.));
         brush.image(

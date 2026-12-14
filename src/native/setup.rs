@@ -71,11 +71,32 @@ fn shortcuts() -> Vec<PathBuf> {
     }
     paths
 }
+// An older client can start this installer with the old installation as
+// its working directory. Windows keeps that directory open until we leave it.
+fn leave_install_directory(parent: &Path) -> Result<(), String> {
+    std::env::set_current_dir(parent)
+        .map_err(|e| format!("No se pudo preparar la actualización en Windows. {e}"))
+}
+
+fn move_previous_install(from: &Path, to: &Path) -> Result<(), String> {
+    // A just-closed decoder or a file scanner may briefly hold a handle.
+    for delay_ms in [0, 100, 200, 400, 800, 1200] {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => continue,
+            Err(e) => return Err(format!("No se pudo sustituir la instalación anterior. {e}")),
+        }
+    }
+    Err("Cierra Megalodon antes de actualizar la aplicación.".into())
+}
+
 fn install(progress: Arc<AtomicUsize>, register: bool) -> Result<PathBuf, String> {
     let (bytes, stub_size) = payload()?;
     let root = install_root()?;
     let parent = root.parent().unwrap();
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    leave_install_directory(parent)?;
     let allowed = parent.canonicalize().map_err(|e| e.to_string())?;
     if root.exists() && root.canonicalize().map_err(|e| e.to_string())? != allowed.join("Megalodon")
     {
@@ -151,9 +172,17 @@ fn install(progress: Arc<AtomicUsize>, register: bool) -> Result<PathBuf, String
     )
     .map_err(|e| e.to_string())?;
     let previous = parent.join(format!("Megalodon.previous-{unique}"));
-    if previous_root.exists() {
-        fs::rename(previous_root, &previous)
-            .map_err(|_| "Cierra Megalodon antes de actualizar la aplicación.")?;
+    if previous_root.exists()
+        && let Err(error) = move_previous_install(previous_root, &previous)
+    {
+        // Only this invocation's fresh, validated staging directory is disposable.
+        if staging
+            .canonicalize()
+            .is_ok_and(|dir| dir == allowed.join(staging.file_name().unwrap()))
+        {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        return Err(error);
     }
     if let Err(error) = fs::rename(&staging, &root) {
         if previous.exists() {
@@ -668,6 +697,40 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn update_releases_inherited_windows_working_directory() {
+        // The helper runs in an isolated process so changing its working
+        // directory cannot affect other tests or the actual installation.
+        const FLAG: &str = "MEGALODON_TEST_INSTALL_CWD";
+        if std::env::var_os(FLAG).is_some() {
+            let old = std::env::current_dir().unwrap();
+            let parent = old.parent().unwrap();
+            assert_eq!(old.file_name().unwrap(), "stale-test-app");
+            let moved = parent.join("moved-test-app");
+            leave_install_directory(parent).unwrap();
+            move_previous_install(&old, &moved).unwrap();
+            fs::rename(moved, old).unwrap();
+            return;
+        }
+        let parent =
+            std::env::temp_dir().join(format!("megalodon-update-cwd-{}", std::process::id()));
+        fs::create_dir(&parent).unwrap();
+        let app = parent.join("stale-test-app");
+        fs::create_dir(&app).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(&app)
+            .env(FLAG, "1")
+            .args([
+                "--exact",
+                "tests::update_releases_inherited_windows_working_directory",
+            ])
+            .status()
+            .unwrap();
+        assert!(child.success());
+        fs::remove_dir(&app).unwrap();
+        fs::remove_dir(&parent).unwrap();
+    }
+
     #[test]
     fn package_paths_stay_in_installation() {
         assert!(safe_name(Path::new("static/brand/mark.png")));

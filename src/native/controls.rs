@@ -971,7 +971,11 @@ pub fn dialog(
     let viewport = ctx.content_rect();
     let modal = egui::Modal::new(Id::new(("dialog", id)))
         .backdrop_color(Color32::from_black_alpha(150))
-        .frame(menu_frame().inner_margin(Margin::symmetric(28, 24)))
+        .frame(
+            menu_frame()
+                .fill(palette().menu)
+                .inner_margin(Margin::symmetric(28, 24)),
+        )
         .show(ctx, |ui| {
             let width = width.min((viewport.width() - 88.0).max(240.0));
             ui.set_width(width);

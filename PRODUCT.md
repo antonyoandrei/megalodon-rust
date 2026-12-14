@@ -1,6 +1,10 @@
 # Megalodon
 
-## Revisión vigente 0.3.8
+## Revisión vigente 0.3.9
+
+Las imágenes y sus degradados comparten un solo contorno, también a escalas fraccionarias de Windows. El instalador libera la carpeta de la aplicación antes de sustituirla al cerrar.
+
+## Revisión 0.3.8
 
 Inicio usa un destacado panorámico y un carrusel de Seguir viendo con el fondo de la serie o la película. El puntero y el foco de teclado revelan un fotograma aleatorio del archivo. Cada perfil puede previsualizar y guardar uno de seis temas. Los cambios de color respetan la preferencia de movimiento reducido.
 

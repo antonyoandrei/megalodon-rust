@@ -1,5 +1,6 @@
 use super::controls::{self as ctl, ButtonStyle, Icon, cinema, focus, muted, screen, text_color};
 use super::*;
+use egui::emath::GuiRounding;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) enum SceneKey {
@@ -545,9 +546,22 @@ fn smooth(t: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
+/// Round the finished image once. Rounding the texture and its shadow along
+/// separate paths can leave a one-pixel sliver of bright artwork between them.
+pub(super) fn mask_corners(painter: &Painter, rect: Rect, radius: u8, outside: Color32) {
+    let cover =
+        f32::from(radius) * (std::f32::consts::SQRT_2 - 1.) + 2. / painter.pixels_per_point();
+    painter.with_clip_rect(rect).rect_stroke(
+        rect,
+        radius,
+        Stroke::new(cover, outside),
+        StrokeKind::Outside,
+    );
+}
+
 /// A single curved mask holds contrast behind the words and lets the centre
 /// of the still breathe. Its bottom edge matches the next row exactly.
-pub(super) fn stage_light(painter: &Painter, r: Rect, base: Color32, radius: f32) {
+pub(super) fn stage_light(painter: &Painter, r: Rect, base: Color32) {
     let mut mesh = Mesh::default();
     const COLS: u32 = 32;
     const ROWS: u32 = 24;
@@ -556,14 +570,12 @@ pub(super) fn stage_light(painter: &Painter, r: Rect, base: Color32, radius: f32
     for row in 0..=ROWS {
         let v = row as f32 / ROWS as f32;
         let y = 0.5 - 0.5 * (v * std::f32::consts::PI).cos();
-        let d = (radius - y.min(1. - y) * r.height()).max(0.);
-        let dx = radius - (radius * radius - d * d).max(0.).sqrt();
         let bottom = smooth((y - 0.57) / 0.43);
         let strength = 0.78 + 0.22 * smooth(y * 2.8);
         let tint = base.lerp_to_gamma(Color32::BLACK, 0.2 * (1. - bottom));
         for col in 0..=COLS {
             let x = col as f32 / COLS as f32;
-            let pos = r.min + vec2(dx + (r.width() - 2. * dx) * x, r.height() * y);
+            let pos = r.min + vec2(r.width() * x, r.height() * y);
             let side = 1. - smooth((x - 0.03) / (0.57 + 0.12 * y));
             let shade = (0.91 * side + 0.06) * strength;
             mesh.colored_vertex(pos, tint.gamma_multiply(shade + (1. - shade) * bottom));
@@ -576,8 +588,7 @@ pub(super) fn stage_light(painter: &Painter, r: Rect, base: Color32, radius: f32
     }
     painter.add(Shape::mesh(mesh));
 }
-/// Leave faces and highlights clear above the captions. Follow the lower
-/// corners of the image so the shadow never spills onto the shelf.
+/// Leave faces and highlights clear above the captions.
 fn resume_shade(painter: &Painter, rect: Rect) {
     const STEPS: u32 = 28;
     let mut mesh = Mesh::default();
@@ -588,12 +599,10 @@ fn resume_shade(painter: &Painter, rect: Rect) {
         let v = i as f32 / STEPS as f32;
         let distance = extent * (1. - v).powi(2);
         let y = rect.bottom() - distance;
-        let d = (12. - distance).max(0.);
-        let dx = 12. - (144. - d * d).max(0.).sqrt();
         let opacity = smooth((extent - distance) / (extent - 24.));
         let color = Color32::from_black_alpha((opacity * 233.) as u8);
-        mesh.colored_vertex(pos2(rect.left() + dx, y), color);
-        mesh.colored_vertex(pos2(rect.right() - dx, y), color);
+        mesh.colored_vertex(pos2(rect.left(), y), color);
+        mesh.colored_vertex(pos2(rect.right(), y), color);
         if i > 0 {
             let k = 2 * i;
             mesh.add_triangle(k - 2, k - 1, k);
@@ -616,6 +625,7 @@ fn resume_time(item: &Item) -> Option<String> {
 fn resume_caption(ui: &Ui, r: Rect, item: &Item, title: &str, episode: &str) {
     let brush = ui.painter();
     resume_shade(brush, r);
+    mask_corners(brush, r, 12, cinema());
     let pad = (r.width() * 0.045).clamp(14., 19.);
     let width = r.width() - 2. * pad;
     let x = r.left() + pad;
@@ -1962,7 +1972,7 @@ impl Megalodon {
         } else if texture.is_none() {
             self.placeholder(ui, &current, current.art_kind(), 1920, rect, 0);
         }
-        stage_light(ui.painter(), rect, cinema(), 0.);
+        stage_light(ui.painter(), rect, cinema());
         // Portrait artwork stays intact; it never becomes an enlarged panorama.
         let paint_poster = |ui: &mut Ui, texture: &TextureHandle, alpha: f32| {
             let source = texture.size_vec2();
@@ -2526,7 +2536,7 @@ impl Megalodon {
         if let Some(frame) = frame
             && reveal > 0.0
         {
-            image_cover_at(ui, &frame, art, 12, reveal, vec2(0.5, 0.35));
+            image_cover_at(ui, &frame, art, 0, reveal, vec2(0.5, 0.35));
         }
     }
 
@@ -2609,6 +2619,8 @@ impl Megalodon {
             };
             let image_rect =
                 Rect::from_min_size(rect.min + vec2(0.0, 4.0 - lift), vec2(width, height));
+            let image_rect = image_rect.round_to_pixels(ui.painter().pixels_per_point());
+            let radius = if resume { 0 } else { 12 };
             let catalog = if resume { self.catalog.clone() } else { None };
             let cover = catalog
                 .as_ref()
@@ -2642,19 +2654,19 @@ impl Megalodon {
             if let Some(texture) = texture {
                 let alpha = self.image_alpha(ui.ctx(), &texture);
                 if alpha < 1. {
-                    skeleton(ui, image_rect, 12, false);
+                    skeleton(ui, image_rect, radius, false);
                 }
                 let focus_y = if resume { 0.32 } else { 0.5 };
                 paint_cover(
                     ui.painter(),
                     &texture,
                     image_rect,
-                    12,
+                    radius,
                     alpha,
                     vec2(0.5, focus_y),
                 );
             } else {
-                self.placeholder(ui, cover, active_kind, width_px, image_rect, 12);
+                self.placeholder(ui, cover, active_kind, width_px, image_rect, radius);
             }
             if resume {
                 self.resume_preview(ui, item, &response, image_rect, hover);

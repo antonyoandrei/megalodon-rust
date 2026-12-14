@@ -113,6 +113,10 @@ El carrusel desactiva sus flechas en los límites y acota el destino antes de in
 
 La barra de navegación muestra únicamente el símbolo, centrado en 48 px, sin el wordmark. El icono nativo se genera desde static/brand/mark.svg con fondo transparente y tamaños específicos de 16 a 256 px, sin un cuadrado detrás. El tiburón y la ola priman sobre un play añadido artificialmente.
 
+## Aplicación nativa · revisión 0.3.9
+
+La vista previa de Apariencia y las tarjetas de Seguir viendo alinean la imagen y la sombra con los píxeles físicos. Las esquinas se recortan una sola vez sobre el conjunto con el color actual del panel que lo rodea. Así se evitan destellos de la foto en el borde de la sombra al cambiar de tema.
+
 ## Aplicación nativa · revisión 0.3.8
 
 El fotograma domina Inicio. La navegación, la ficha del destacado y los carruseles comparten márgenes de entre 28 y 100 px. El espacio del destacado se mantiene durante la rotación. En ventanas estrechas, las miniaturas bajan a su propia fila. En pantallas grandes la sinopsis puede ocupar tres líneas y la altura del destacado tiene un límite de 735 px.
