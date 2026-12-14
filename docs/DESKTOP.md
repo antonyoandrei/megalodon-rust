@@ -1,6 +1,6 @@
-# Megalodon 0.3.2 · Windows
+# Megalodon · Windows
 
-Abre `Megalodon.exe` o instala con `Megalodon-0.3.2-windows-x64-setup.exe`. No necesitas Rust, Node, Electron ni VLC para el cliente nativo. Requiere Windows 10/11 x64 y un controlador gráfico con OpenGL. Google Drive abre el navegador solo para autorizar la cuenta. Después de un pull, `Instalar.cmd` obtiene el paquete del commit cuando el flujo de GitHub haya terminado; consulta [Distribución](DISTRIBUTION.md).
+Abre `Megalodon.exe` o descarga el instalador de Windows x64 de la versión que quieras usar. No necesitas Rust, Node, Electron ni VLC para el cliente nativo. Requiere Windows 10/11 x64 y un controlador gráfico con OpenGL. Google Drive abre el navegador solo para autorizar la cuenta. Después de un pull, `Instalar.cmd` obtiene el paquete del commit cuando el flujo de GitHub haya terminado. Consulta [Distribución](DISTRIBUTION.md).
 
 El instalador instala para tu usuario en `%LOCALAPPDATA%/Programs/Megalodon`, crea accesos en Inicio y Escritorio y registra la desinstalación en Windows. Sustituye la instalación anterior conservando sus datos. No requiere administrador para el cliente. Los archivos personales permanecen en `%LOCALAPPDATA%/MegalodonRust`. Puedes copiar la versión portable completa a otra carpeta.
 
@@ -18,6 +18,8 @@ Inicio muestra destacados, novedades y Seguir viendo. Películas y Series filtra
 Todos los perfiles pertenecen a Megalodon: nombre, avatar, favoritos y progreso locales, sin contraseña para crearlos o cambiarlos. Las credenciales de Jellyfin solo autorizan la conexión a la biblioteca. Las personas recordadas se importan y el historial guardado se vincula a los archivos directos únicamente cuando la coincidencia es única y exacta. No se sincronizan los perfiles con la nube.
 
 El avatar abre los perfiles y «+» crea uno con nombre e imagen. Ajustes → Personalizar muestra los 44 avatares originales por colecciones. Guardar confirma; Cancelar conserva la anterior. Imagen, volumen, movimiento y siguiente episodio son por persona; conexiones y actualizaciones pertenecen a la instalación.
+
+En **Ajustes → Apariencia**, pasa el puntero por las muestras o recórrelas con el tabulador para comparar Cine, Abisal, Marea, Ámbar, Nebulosa y Negro puro. Haz clic o pulsa Intro para guardar el tema en tu perfil. Los perfiles existentes conservan el color que usaban antes de la actualización.
 
 ## Reproducir
 

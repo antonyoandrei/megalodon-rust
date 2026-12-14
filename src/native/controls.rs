@@ -4,7 +4,7 @@ use super::*;
 /// One way of seeing Megalodon: canvas, surfaces, text, focus and the accent
 /// that fills primary buttons, the active tab, progress and switches.
 /// Artwork keeps its own colours in every theme.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
     pub cinema: Color32,
     pub screen: Color32,
@@ -19,99 +19,168 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 /// (id, name, description, palette). The first is the default.
-pub const THEMES: [(&str, &str, &str, Palette); 5] = [
+pub const THEMES: [(&str, &str, &str, Palette); 6] = [
     (
         "cine",
         "Cine",
-        "Negro de sala y botones blancos",
+        "Grafito y blanco de proyección",
         Palette {
-            cinema: rgb(8, 9, 11),
-            screen: rgb(22, 24, 28),
-            text: rgb(245, 245, 247),
-            muted: rgb(163, 167, 176),
-            focus: rgb(134, 201, 250),
-            menu: rgb(28, 30, 35),
-            primary: rgb(245, 245, 247),
-            on_primary: rgb(8, 9, 11),
+            cinema: rgb(10, 11, 14),
+            screen: rgb(27, 29, 34),
+            menu: rgb(32, 34, 40),
+            text: rgb(248, 248, 250),
+            muted: rgb(180, 184, 194),
+            focus: rgb(164, 205, 252),
+            primary: rgb(248, 248, 250),
+            on_primary: rgb(16, 17, 20),
         },
     ),
     (
         "abisal",
         "Abisal",
-        "Azul marino profundo y acento cian",
+        "Azul noche y luz de hielo",
         Palette {
-            cinema: rgb(4, 16, 31),
-            screen: rgb(12, 31, 56),
-            text: rgb(234, 244, 255),
-            muted: rgb(143, 176, 214),
-            focus: rgb(92, 200, 255),
-            menu: rgb(16, 39, 66),
-            primary: rgb(92, 200, 255),
-            on_primary: rgb(4, 16, 31),
+            cinema: rgb(5, 13, 23),
+            screen: rgb(17, 32, 49),
+            menu: rgb(19, 35, 53),
+            text: rgb(241, 248, 255),
+            muted: rgb(165, 188, 211),
+            focus: rgb(124, 205, 255),
+            primary: rgb(151, 215, 255),
+            on_primary: rgb(4, 23, 40),
+        },
+    ),
+    (
+        "marea",
+        "Marea",
+        "Verde petróleo y espuma de mar",
+        Palette {
+            cinema: rgb(5, 18, 19),
+            screen: rgb(15, 38, 38),
+            menu: rgb(19, 44, 43),
+            text: rgb(235, 252, 248),
+            muted: rgb(160, 194, 187),
+            focus: rgb(100, 220, 199),
+            primary: rgb(140, 232, 206),
+            on_primary: rgb(6, 33, 30),
         },
     ),
     (
         "ambar",
         "Ámbar",
-        "Marrón cálido de proyector y acento dorado",
+        "Bronce oscuro y luz dorada",
         Palette {
-            cinema: rgb(18, 12, 7),
-            screen: rgb(42, 29, 18),
-            text: rgb(255, 243, 228),
-            muted: rgb(199, 169, 138),
-            focus: rgb(255, 180, 84),
-            menu: rgb(47, 33, 22),
-            primary: rgb(255, 180, 84),
-            on_primary: rgb(26, 15, 6),
+            cinema: rgb(21, 14, 10),
+            screen: rgb(46, 32, 23),
+            menu: rgb(52, 37, 29),
+            text: rgb(255, 248, 234),
+            muted: rgb(209, 181, 157),
+            focus: rgb(255, 181, 100),
+            primary: rgb(255, 203, 137),
+            on_primary: rgb(43, 23, 7),
         },
     ),
     (
         "nebulosa",
         "Nebulosa",
-        "Violeta nocturno y acento lila",
+        "Ciruela y reflejos de lavanda",
         Palette {
-            cinema: rgb(13, 8, 22),
-            screen: rgb(29, 19, 48),
-            text: rgb(245, 239, 255),
-            muted: rgb(180, 163, 214),
-            focus: rgb(179, 136, 255),
-            menu: rgb(35, 23, 58),
-            primary: rgb(179, 136, 255),
-            on_primary: rgb(18, 8, 31),
+            cinema: rgb(18, 12, 25),
+            screen: rgb(37, 27, 51),
+            menu: rgb(45, 34, 57),
+            text: rgb(250, 244, 255),
+            muted: rgb(193, 175, 211),
+            focus: rgb(201, 157, 255),
+            primary: rgb(218, 189, 255),
+            on_primary: rgb(33, 14, 52),
         },
     ),
     (
         "oled",
         "Negro puro",
-        "Negro absoluto para OLED, todo en blanco",
+        "Negro absoluto para pantallas OLED",
         Palette {
             cinema: rgb(0, 0, 0),
-            screen: rgb(15, 15, 16),
-            text: rgb(255, 255, 255),
-            muted: rgb(154, 154, 162),
-            focus: rgb(255, 255, 255),
-            menu: rgb(20, 20, 22),
-            primary: rgb(255, 255, 255),
-            on_primary: rgb(0, 0, 0),
+            screen: rgb(16, 16, 16),
+            menu: rgb(21, 21, 21),
+            text: Color32::WHITE,
+            muted: rgb(177, 177, 177),
+            focus: Color32::WHITE,
+            primary: Color32::WHITE,
+            on_primary: Color32::BLACK,
         },
     ),
 ];
-static THEME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Palette {
+    pub fn blend(self, next: Self, t: f32) -> Self {
+        let mix = |a: Color32, b| a.lerp_to_gamma(b, t);
+        Self {
+            cinema: mix(self.cinema, next.cinema),
+            screen: mix(self.screen, next.screen),
+            menu: mix(self.menu, next.menu),
+            text: mix(self.text, next.text),
+            muted: mix(self.muted, next.muted),
+            focus: mix(self.focus, next.focus),
+            primary: mix(self.primary, next.primary),
+            on_primary: mix(self.on_primary, next.on_primary),
+        }
+    }
+}
+
+// One palette per UI thread. Only the six small colour sets change, never
+// the image or font atlases. A second choice starts at the displayed colour.
+thread_local! {
+    static CURRENT: std::cell::Cell<(usize, Palette)> = const { std::cell::Cell::new((0, THEMES[0].3)) };
+}
+pub fn theme_index(id: &str) -> usize {
+    THEMES.iter().position(|t| t.0 == id).unwrap_or(0)
+}
 pub fn set_theme(id: &str) {
-    let index = THEMES.iter().position(|t| t.0 == id).unwrap_or(0);
-    THEME.store(index, std::sync::atomic::Ordering::Relaxed);
+    let index = theme_index(id);
+    CURRENT.set((index, THEMES[index].3));
 }
 pub fn theme_id() -> &'static str {
-    THEMES[THEME
-        .load(std::sync::atomic::Ordering::Relaxed)
-        .min(THEMES.len() - 1)]
-    .0
+    THEMES[CURRENT.get().0].0
 }
 pub fn palette() -> Palette {
-    THEMES[THEME
-        .load(std::sync::atomic::Ordering::Relaxed)
-        .min(THEMES.len() - 1)]
-    .3
+    CURRENT.get().1
+}
+
+pub fn sync_theme(ctx: &Context, id: &str) {
+    let to = theme_index(id);
+    let (active, shown) = CURRENT.get();
+    if active == to && shown == THEMES[to].3 {
+        return;
+    }
+    let p = transition(ctx, Id::new("application-palette"), to, shown);
+    CURRENT.set((to, p));
+    ui::theme_colors(ctx);
+    ctx.request_repaint();
+}
+
+pub fn transition(ctx: &Context, key: Id, to: usize, shown: Palette) -> Palette {
+    let now = ctx.input(|i| i.time);
+    let (from, start) = ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or_insert_with(key, || (to, shown, now));
+        if entry.0 != to || entry.1 == THEMES[to].3 && shown != THEMES[to].3 {
+            *entry = (to, shown, now);
+        }
+        (entry.1, entry.2)
+    });
+    let t = ((now - start) as f32 / 0.26).clamp(0., 1.);
+    if reduced(ctx) || t >= 1. || from == THEMES[to].3 {
+        return THEMES[to].3;
+    }
+    ctx.request_repaint();
+    from.blend(THEMES[to].3, 1. - (1. - t).powi(3))
+}
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("Semibold".into()))
+}
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("Bold".into()))
 }
 pub fn cinema() -> Color32 {
     palette().cinema
@@ -131,6 +200,8 @@ pub fn focus() -> Color32 {
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Info,
+    Star,
     More,
     Play,
     Pause,
@@ -199,6 +270,24 @@ pub fn icon(p: &Painter, rect: Rect, kind: Icon, color: Color32) {
         ))
     };
     match kind {
+        Icon::Info => {
+            p.circle_stroke(c, 9. * s, stroke);
+            p.circle_filled(pt(0., -4.), 1.15 * s, color);
+            line(&[(0., -0.8), (0., 4.5)]);
+        }
+        Icon::Star => {
+            let mut mesh = Mesh::default();
+            mesh.colored_vertex(c, color);
+            for i in 0..10 {
+                let angle = std::f32::consts::TAU * i as f32 / 10.;
+                let r = s * if i % 2 == 0 { 11. } else { 5.35 };
+                mesh.colored_vertex(c + vec2(angle.sin(), -angle.cos()) * r, color);
+            }
+            for i in 0..10 {
+                mesh.add_triangle(0, i + 1, (i + 1) % 10 + 1);
+            }
+            p.add(Shape::mesh(mesh));
+        }
         Icon::Folder => {
             line(&[
                 (-9.0, -5.0),
@@ -491,12 +580,15 @@ pub fn button(
     );
     let primary = matches!(style, ButtonStyle::Primary);
     let fill = match style {
-        ButtonStyle::Primary => palette().primary.gamma_multiply(1.0 - 0.10 * press),
+        ButtonStyle::Primary => palette()
+            .primary
+            .lerp_to_gamma(Color32::WHITE, 0.28 * over)
+            .gamma_multiply(1.0 - 0.10 * press),
         ButtonStyle::Soft => Color32::from_white_alpha((22.0 + 20.0 * over + 12.0 * press) as u8),
         ButtonStyle::Quiet => Color32::from_white_alpha((25.0 * over + 14.0 * press) as u8),
-        ButtonStyle::Floating => {
-            Color32::from_rgba_unmultiplied(18, 20, 24, (170.0 + 30.0 * over + 24.0 * press) as u8)
-        }
+        ButtonStyle::Floating => palette()
+            .screen
+            .gamma_multiply(0.76 + 0.14 * over + 0.09 * press),
     };
     let color = if primary {
         palette().on_primary
@@ -525,7 +617,7 @@ pub fn button(
             StrokeKind::Outside,
         );
     }
-    let font = FontId::proportional(15.0);
+    let font = semibold(if rect.height() >= 48. { 16. } else { 15. });
     let galley = ui.painter().layout_no_wrap(label.into(), font, color);
     let group = galley.size().x
         + if glyph.is_some() && !label.is_empty() {
@@ -888,7 +980,7 @@ pub fn dialog(
                 head.left_center(),
                 Align2::LEFT_CENTER,
                 title,
-                FontId::proportional(22.0),
+                bold(23.0),
                 text_color(),
             );
             if icon_button(
@@ -1015,6 +1107,28 @@ pub fn slider(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_remains_legible_on_every_theme_and_during_blends() {
+        fn luminance(c: Color32) -> f32 {
+            let [r, g, b, _] = egui::Rgba::from(c).to_array();
+            r * 0.2126 + g * 0.7152 + b * 0.0722
+        }
+        let contrast = |light, dark| (luminance(light) + 0.05) / (luminance(dark) + 0.05);
+        for (start, _, _, from) in THEMES {
+            for (end, _, _, to) in THEMES {
+                for t in [0., 0.25, 0.5, 0.75, 1.] {
+                    let p = from.blend(to, t);
+                    assert!(contrast(p.primary, p.on_primary) >= 4.5, "{start} → {end}");
+                    for surface in [p.cinema, p.screen, p.menu] {
+                        for ink in [p.text, p.muted] {
+                            assert!(contrast(ink, surface) >= 4.5, "{start} → {end}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn custom_slider_input_matches_its_painted_track() {
         let ctx = Context::default();

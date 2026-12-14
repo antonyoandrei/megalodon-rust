@@ -6,115 +6,183 @@ use super::*;
 
 pub(super) const STEPS: usize = 4;
 
-/// Theme choice cards, shared by the first run and Ajustes → Apariencia.
-/// Returns the id picked this frame.
-pub(super) fn theme_cards(ui: &mut Ui, current: &str) -> Option<&'static str> {
-    let width = ui.available_width();
-    let columns = if width < 560.0 { 1.0 } else { 2.0 };
-    let gap = 16.0;
-    let card_w = (width - gap * (columns - 1.0)) / columns;
-    let card_h = 148.0;
-    let rows = (ctl::THEMES.len() as f32 / columns).ceil();
-    let (grid, _) = ui.allocate_exact_size(
-        vec2(width, rows * card_h + (rows - 1.0) * gap),
+/// Swatches work without a library on first run. In settings, hovering or
+/// focusing one previews its colours on the same still, without saving it.
+fn swatches(ui: &mut Ui, current: usize) -> (usize, Option<usize>) {
+    let count = ctl::THEMES.len();
+    let cols = if ui.available_width() < 500. {
+        3
+    } else {
+        count
+    };
+    let width = ui.available_width() / cols as f32;
+    let (row, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), count.div_ceil(cols) as f32 * 90.),
         Sense::hover(),
     );
-    let mut picked = None;
-    for (index, (id, name, description, palette)) in ctl::THEMES.iter().enumerate() {
-        let col = (index % columns as usize) as f32;
-        let row = (index / columns as usize) as f32;
-        let card = Rect::from_min_size(
-            grid.min + vec2(col * (card_w + gap), row * (card_h + gap)),
-            vec2(card_w, card_h),
+    let mut pick = None;
+    let mut focused = None;
+    let mut hovered = None;
+    for (i, (id, name, _, p)) in ctl::THEMES.iter().enumerate() {
+        let r = Rect::from_min_size(
+            row.min + vec2((i % cols) as f32 * width, (i / cols) as f32 * 90.),
+            vec2(width, 88.),
         );
-        let response = ui
-            .interact(card, Id::new(("theme-card", *id)), Sense::click())
+        let resp = ui
+            .interact(r, ui.id().with(("palette", id)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        let selected = current == *id;
-        response
-            .widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, *name));
-        let hover = ctl::motion(
-            ui.ctx(),
-            response.id.with("hover"),
-            response.hovered() || response.has_focus(),
-            0.14,
-        );
-        // A miniature of the interface in that theme: canvas, a hero band,
-        // two cards, a line of text and the focus accent.
-        ui.painter().rect_filled(card, 14, palette.cinema);
-        let preview =
-            Rect::from_min_size(card.min + vec2(14.0, 14.0), vec2(card.width() - 28.0, 74.0));
-        ui.painter().rect_filled(preview, 8, palette.screen);
-        for i in 0..3 {
-            ui.painter().rect_filled(
-                Rect::from_min_size(
-                    preview.min + vec2(10.0 + i as f32 * 46.0, 34.0),
-                    vec2(38.0, 30.0),
+        let selected = current == i;
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, *name));
+        let over = resp.hovered() || resp.has_focus();
+        if resp.has_focus() {
+            focused = Some(i);
+        }
+        if resp.hovered() {
+            hovered = Some(i);
+        }
+        if resp.clicked() {
+            pick = Some(i);
+        }
+        let t = ctl::motion(ui.ctx(), resp.id.with("over"), over, 0.16);
+        let c = r.center_top() + vec2(0., 32.);
+        let radius = 21. + if ctl::reduced(ui.ctx()) { 0. } else { t * 1.5 };
+        let brush = ui.painter();
+        // Two tones of the canvas meet the accent along a curved horizon.
+        brush.circle_filled(c, radius, p.cinema);
+        let mut mesh = Mesh::default();
+        for j in 0..=48 {
+            let a = (j as f32 / 48. - 0.5) * std::f32::consts::PI;
+            let x = a.sin() * radius;
+            let h = a.cos().max(0.) * radius;
+            let wave = (0.12 - 0.42 * (a * 2.35).sin()) * h;
+            for (y, color) in [
+                (-h, p.screen),
+                (wave, p.cinema),
+                (wave, p.primary),
+                (h, p.focus),
+            ] {
+                mesh.colored_vertex(c + vec2(x, y), color);
+            }
+            if j > 0 {
+                for base in [0, 2] {
+                    let k = (j - 1) * 4 + base;
+                    mesh.add_triangle(k, k + 1, k + 4);
+                    mesh.add_triangle(k + 1, k + 4, k + 5);
+                }
+            }
+        }
+        brush.add(Shape::mesh(mesh));
+        brush.circle_stroke(c, radius, Stroke::new(1_f32, Color32::from_white_alpha(42)));
+        if selected || over {
+            brush.circle_stroke(
+                c,
+                radius + 4.,
+                Stroke::new(
+                    2_f32,
+                    if selected {
+                        p.primary
+                    } else {
+                        ctl::text_color().gamma_multiply(0.65)
+                    },
                 ),
-                5,
-                palette.cinema.lerp_to_gamma(palette.muted, 0.18),
             );
         }
-        ui.painter().rect_filled(
-            Rect::from_min_size(preview.min + vec2(10.0, 12.0), vec2(80.0, 8.0)),
-            4,
-            palette.text,
-        );
-        ui.painter().rect_filled(
-            Rect::from_min_size(preview.right_top() + vec2(-58.0, 12.0), vec2(46.0, 14.0)),
-            7,
-            palette.primary,
-        );
-        ui.painter().text(
-            card.left_top() + vec2(16.0, 100.0),
-            Align2::LEFT_TOP,
-            *name,
-            FontId::proportional(16.0),
-            palette.text,
-        );
-        ui.painter().text(
-            card.left_top() + vec2(16.0, 122.0),
-            Align2::LEFT_TOP,
-            *description,
-            FontId::proportional(12.5),
-            palette.muted,
-        );
-        ui.painter().rect_stroke(
-            card,
-            14,
-            Stroke::new(
-                if selected { 2.5_f32 } else { 1.0 },
-                if selected {
-                    ctl::focus()
-                } else {
-                    Color32::from_white_alpha((28.0 + 60.0 * hover) as u8)
-                },
-            ),
-            StrokeKind::Inside,
-        );
         if selected {
-            let badge = card.right_top() + vec2(-22.0, card_h - 30.0);
-            ui.painter().circle_filled(badge, 11.0, ctl::focus());
+            let badge = c + vec2(17., 15.);
+            brush.circle_filled(badge, 10., ctl::palette().menu);
+            brush.circle_filled(badge, 8.5, p.primary);
             ctl::icon(
-                ui.painter(),
-                Rect::from_center_size(badge, Vec2::splat(14.0)),
+                brush,
+                Rect::from_center_size(badge, Vec2::splat(13.)),
                 Icon::Check,
-                palette.cinema,
+                p.on_primary,
             );
         }
-        if response.clicked() {
-            picked = Some(*id);
-        }
+        brush.text(
+            r.center_bottom() - vec2(0., 15.),
+            Align2::CENTER_CENTER,
+            *name,
+            ctl::semibold(14.),
+            if selected {
+                ctl::text_color()
+            } else {
+                ctl::muted().lerp_to_gamma(ctl::text_color(), t)
+            },
+        );
     }
-    picked
+    (hovered.or(focused).unwrap_or(current), pick)
 }
 
 impl Megalodon {
-    pub(super) fn apply_theme(&mut self, ctx: &Context, id: &str) {
-        ctl::set_theme(id);
-        self.preferences.theme = ctl::theme_id().into();
-        ui::theme(ctx);
-        let _ = self.save_preferences();
+    fn apply_theme(&mut self, ctx: &Context, id: &str) {
+        let old = std::mem::replace(&mut self.preferences.theme, id.to_owned());
+        if let Err(e) = self.save_preferences() {
+            self.preferences.theme = old;
+            self.error = Some(e);
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn appearance(&mut self, ui: &mut Ui) {
+        let width = ui.available_width();
+        let h = (width * 0.405).clamp(182., 276.);
+        let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+        let current = ctl::theme_index(&self.preferences.theme);
+        ui.add_space(6.);
+        let (hover, pick) = swatches(ui, current);
+        let preview = pick.unwrap_or(hover);
+        let (_, name, description, _) = ctl::THEMES[preview];
+        let key = ui.id().with("appearance-preview");
+        let previous = ui
+            .data(|d| d.get_temp::<ctl::Palette>(key))
+            .unwrap_or(ctl::THEMES[current].3);
+        let p = ctl::transition(ui.ctx(), key.with("blend"), preview, previous);
+        ui.data_mut(|d| d.insert_temp(key, p));
+
+        let art = self.preview_artwork(ui.ctx());
+        let brush = ui.painter();
+        brush.rect_filled(r, 14, p.cinema);
+        if let Some((tex, wide)) = art {
+            let canvas = if wide {
+                r
+            } else {
+                Rect::from_min_size(r.right_top() - vec2(h * 0.68, 0.), vec2(h * 0.68, h))
+            };
+            ui::paint_cover(
+                brush,
+                &tex,
+                canvas,
+                14,
+                self.image_alpha(ui.ctx(), &tex),
+                vec2(0.5, 0.30),
+            );
+        }
+        ui::stage_light(brush, r, p.cinema, 14.);
+        let left = r.left() + 26.;
+        let symbol = Rect::from_min_size(pos2(left - 2., r.top() + 21.), Vec2::splat(40.));
+        brush.image(
+            self.brand.id(),
+            symbol,
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+            p.text,
+        );
+        brush.text(
+            pos2(left, r.bottom() - 54.),
+            Align2::LEFT_BOTTOM,
+            name,
+            ctl::bold((width * 0.067).clamp(31., 44.)),
+            p.primary,
+        );
+        brush.text(
+            pos2(left, r.bottom() - 25.),
+            Align2::LEFT_BOTTOM,
+            description,
+            ctl::semibold(15.),
+            p.text,
+        );
+        if let Some(i) = pick.filter(|i| *i != current) {
+            self.apply_theme(ui.ctx(), ctl::THEMES[i].0);
+        }
     }
 
     fn finish_onboarding(&mut self) {
@@ -284,16 +352,14 @@ impl Megalodon {
         ui.label(RichText::new("Elige cómo quieres verlo").size(30.0));
         ui.add_space(8.0);
         ui.label(
-            RichText::new(
-                "El tema cambia el fondo y los acentos; carteles y fondos conservan sus colores.",
-            )
-            .size(15.0)
-            .color(ctl::muted()),
+            RichText::new("Elige un tema para tu perfil. Podrás cambiarlo en Ajustes.")
+                .size(15.)
+                .color(ctl::muted()),
         );
-        ui.add_space(24.0);
-        let current = ctl::theme_id();
-        if let Some(id) = theme_cards(ui, current) {
-            self.apply_theme(ui.ctx(), id);
+        ui.add_space(18.);
+        let current = ctl::theme_index(&self.preferences.theme);
+        if let Some(i) = swatches(ui, current).1 {
+            self.apply_theme(ui.ctx(), ctl::THEMES[i].0);
         }
         if self.step_actions(ui, true, "Continuar", true) {
             self.onboarding = Some(3);

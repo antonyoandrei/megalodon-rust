@@ -330,6 +330,7 @@ impl Megalodon {
         self.images.insert(
             key.clone(),
             ImageSlot {
+                tone: None,
                 texture: None,
                 ambient: None,
                 failed: false,

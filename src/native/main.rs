@@ -79,6 +79,7 @@ enum Message {
     Handoff(u64, Result<casting::Relay, String>),
 }
 struct ImageSlot {
+    tone: Option<Color32>,
     texture: Option<TextureHandle>,
     /// A tiny, softly interpolated copy of portrait art for cinematic hero backgrounds.
     ambient: Option<TextureHandle>,
@@ -261,7 +262,6 @@ fn main() -> eframe::Result {
 
 impl Megalodon {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        ui::theme(&cc.egui_ctx);
         let rt = Arc::new(tokio::runtime::Runtime::new().expect("Runtime de la aplicación"));
         let (tx, rx) = mpsc::channel();
         // The in-app symbol is the white master over the dark interface; the
@@ -1090,6 +1090,7 @@ impl Megalodon {
                     if let Some(slot) = self.images.get_mut(&key) {
                         match result {
                             Ok(image) => {
+                                slot.tone = ui::image_tone(&image);
                                 slot.ambient = ui::ambient_image(&image).map(|small| {
                                     ctx.load_texture(
                                         format!("{key}#ambient"),
@@ -1231,6 +1232,7 @@ impl Megalodon {
         self.images.insert(
             url.clone(),
             ImageSlot {
+                tone: None,
                 texture: None,
                 ambient: None,
                 failed: false,
@@ -1373,6 +1375,7 @@ impl eframe::App for Megalodon {
         }
         ctx.request_repaint_after(Duration::from_millis(250));
         ctx.data_mut(|d| d.insert_temp(Id::new("reduced-motion"), self.preferences.reduced_motion));
+        controls::sync_theme(ctx, &self.preferences.theme);
         ctx.style_mut(|s| {
             s.animation_time = if self.preferences.reduced_motion {
                 0.0

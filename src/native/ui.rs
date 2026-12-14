@@ -34,18 +34,89 @@ fn scene_opacities(elapsed: f32, reduced: bool) -> (f32, f32) {
     (outgoing, incoming)
 }
 
+fn page_gutter(width: f32) -> f32 {
+    (width * 0.047).clamp(28., 100.).round()
+}
+
+fn resume_columns(usable: f32) -> f32 {
+    ((usable + 20.) / 552.).round().max(1.)
+}
+fn resume_height(width: f32) -> f32 {
+    (width * 0.282).clamp(150., 195.)
+}
+
+/// One small colour sample at upload time, independent of theme and hover.
+pub(super) fn image_tone(image: &ColorImage) -> Option<Color32> {
+    let [w, h] = image.size;
+    if w < h || w < 64 {
+        return None;
+    }
+    let mut total = Vec2::ZERO;
+    let mut blue = 0.;
+    let mut n = 0.;
+    for row in 0..6 {
+        for col in 0..10 {
+            let pixel = image[(w * (2 * col + 1) / 20, h * (2 * row + 1) / 12)];
+            if pixel.a() < 200 {
+                continue;
+            }
+            let (r, g, b) = (pixel.r() as f32, pixel.g() as f32, pixel.b() as f32);
+            let weight = 1. + (r.max(g).max(b) - r.min(g).min(b)) / 40.;
+            total += vec2(r, g) * weight;
+            blue += b * weight;
+            n += weight;
+        }
+    }
+    if n == 0. {
+        return None;
+    }
+    let scale = 78. / total.x.max(total.y).max(blue).max(84. * n);
+    Some(Color32::from_rgb(
+        (total.x * scale) as u8,
+        (total.y * scale) as u8,
+        (blue * scale) as u8,
+    ))
+}
 fn rail_columns(usable: f32, poster: bool) -> f32 {
-    ((usable + 20.0) / if poster { 190.0 } else { 390.0 })
-        .ceil()
+    let scale = smooth((usable - 1250.) / 950.);
+    let target = if poster {
+        180. + scale * 20.
+    } else {
+        362. + scale * 28.
+    };
+    ((usable + 20.) / target)
+        .round()
         .max(if poster { 3.0 } else { 2.0 })
 }
-/// Tall enough on large screens that a 16:9 backdrop is not reduced to a thin
-/// band (about 2.4:1 at most), while rows stay close on laptops.
+/// Reserve space for the first shelf even when the window spans a large display.
 fn hero_height(viewport: f32, width: f32) -> f32 {
-    (viewport * 0.57).clamp(
-        if width < 860.0 { 466.0 } else { 410.0 },
-        (width / 2.4).max(620.0),
+    (viewport * 0.59).clamp(
+        if width < 860.0 { 462.0 } else { 404.0 },
+        (width / 3.15).clamp(565.0, 735.0),
     )
+}
+
+/// Shared anchors keep the titles, controls and placeholders on the same baseline.
+struct HeroLayout {
+    wide: f32,
+    stacked: bool,
+    controls_offset: f32,
+    copy_top: f32,
+}
+
+impl HeroLayout {
+    fn new(width: f32, height: f32) -> Self {
+        let wide = smooth((width - 1300.) / 800.) * smooth((height - 465.) / 145.);
+        let stacked = width < 860.;
+        let controls_offset = if stacked { 56. } else { wide * 32. };
+        let copy_top = height - 326. - controls_offset - wide * 30.;
+        Self {
+            wide,
+            stacked,
+            controls_offset,
+            copy_top,
+        }
+    }
 }
 /// Panoramic art (backdrops, thumbs and provider banners) fills the hero.
 /// Anything narrower is shown intact as a poster, never stretched.
@@ -294,41 +365,40 @@ fn card_copy(item: &Item) -> (&str, String) {
 
 pub fn theme(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
-    for (name, path) in [
-        ("Segoe UI", "C:/Windows/Fonts/segoeui.ttf"),
-        ("Symbols", "C:/Windows/Fonts/seguisym.ttf"),
+    let mut regular = fonts.families[&FontFamily::Proportional].clone();
+    for (name, file, first) in [
+        ("Segoe UI", "segoeui.ttf", true),
+        ("Symbols", "seguisym.ttf", false),
     ] {
-        if let Ok(bytes) = std::fs::read(path) {
+        if let Ok(bytes) = std::fs::read(format!("C:/Windows/Fonts/{file}")) {
             fonts
                 .font_data
                 .insert(name.into(), Arc::new(FontData::from_owned(bytes)));
-            fonts
-                .families
-                .entry(FontFamily::Proportional)
-                .or_default()
-                .push(name.into());
+            if first {
+                regular.insert(0, name.into());
+            } else {
+                regular.push(name.into());
+            }
         }
     }
-    if fonts.font_data.contains_key("Segoe UI") {
+    fonts
+        .families
+        .insert(FontFamily::Proportional, regular.clone());
+    for (weight, file) in [("Semibold", "seguisb.ttf"), ("Bold", "segoeuib.ttf")] {
+        let mut family = regular.clone();
+        if let Ok(bytes) = std::fs::read(format!("C:/Windows/Fonts/{file}")) {
+            fonts
+                .font_data
+                .insert(weight.into(), Arc::new(FontData::from_owned(bytes)));
+            family.insert(0, weight.into());
+        }
         fonts
             .families
-            .get_mut(&FontFamily::Proportional)
-            .unwrap()
-            .insert(0, "Segoe UI".into());
+            .insert(FontFamily::Name(weight.into()), family);
     }
     ctx.set_fonts(fonts);
     let mut style = (*ctx.style()).clone();
     style.visuals = Visuals::dark();
-    style.visuals.panel_fill = cinema();
-    style.visuals.window_fill = screen();
-    style.visuals.extreme_bg_color = cinema();
-    style.visuals.override_text_color = Some(text_color());
-    style.visuals.selection.bg_fill = Color32::from_rgb(60, 98, 128);
-    style.visuals.widgets.inactive.bg_fill = screen();
-    style.visuals.widgets.inactive.weak_bg_fill = screen();
-    style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(42, 44, 50);
-    style.visuals.widgets.active.bg_fill = Color32::from_rgb(60, 64, 70);
     style.visuals.widgets.inactive.corner_radius = CornerRadius::same(10);
     style.visuals.widgets.hovered.corner_radius = CornerRadius::same(10);
     style.visuals.widgets.active.corner_radius = CornerRadius::same(10);
@@ -345,14 +415,36 @@ pub fn theme(ctx: &Context) {
         .insert(TextStyle::Body, FontId::proportional(16.0));
     style
         .text_styles
-        .insert(TextStyle::Button, FontId::proportional(15.0));
+        .insert(TextStyle::Button, ctl::semibold(15.0));
     style
         .text_styles
-        .insert(TextStyle::Heading, FontId::proportional(28.0));
+        .insert(TextStyle::Heading, ctl::bold(30.0));
     style
         .text_styles
         .insert(TextStyle::Small, FontId::proportional(13.0));
     ctx.set_style(style);
+    theme_colors(ctx);
+}
+
+pub(super) fn theme_colors(ctx: &Context) {
+    let c = ctl::palette();
+    ctx.style_mut(|style| {
+        let v = &mut style.visuals;
+        v.panel_fill = c.cinema;
+        v.window_fill = c.screen;
+        v.extreme_bg_color = c.cinema;
+        v.override_text_color = Some(c.text);
+        v.selection.bg_fill = c.screen.lerp_to_gamma(c.focus, 0.28);
+        v.selection.stroke.color = c.focus;
+        v.widgets.inactive.bg_fill = c.screen;
+        v.widgets.inactive.weak_bg_fill = c.screen;
+        v.widgets.inactive.bg_stroke = Stroke::NONE;
+        v.widgets.hovered.bg_fill = c.screen.lerp_to_gamma(c.text, 0.1);
+        v.widgets.active.bg_fill = c.screen.lerp_to_gamma(c.text, 0.17);
+        v.text_edit_bg_color = Some(c.screen);
+        v.hyperlink_color = c.focus;
+        v.weak_text_color = Some(c.muted);
+    });
 }
 
 pub(super) fn text(
@@ -366,7 +458,13 @@ pub(super) fn text(
         pos,
         Align2::LEFT_TOP,
         value.into(),
-        FontId::proportional(size),
+        if size >= 22. {
+            ctl::bold(size)
+        } else if size >= 17. {
+            ctl::semibold(size)
+        } else {
+            FontId::proportional(size)
+        },
         color,
     );
 }
@@ -410,6 +508,16 @@ fn image_cover_at(
     opacity: f32,
     focus: Vec2,
 ) {
+    paint_cover(ui.painter(), texture, rect, radius, opacity, focus);
+}
+pub(super) fn paint_cover(
+    painter: &Painter,
+    texture: &TextureHandle,
+    rect: Rect,
+    radius: u8,
+    opacity: f32,
+    focus: Vec2,
+) {
     let source = texture.size_vec2();
     let scale = (rect.width() / source.x).max(rect.height() / source.y);
     let fraction = rect.size() / (source * scale);
@@ -417,22 +525,74 @@ fn image_cover_at(
         pos2((1.0 - fraction.x) * focus.x, (1.0 - fraction.y) * focus.y),
         fraction,
     );
-    ui.place(
-        rect,
-        egui::Image::new(texture)
-            .uv(uv)
-            .fit_to_exact_size(rect.size())
-            .maintain_aspect_ratio(false)
-            .corner_radius(radius)
-            .tint(Color32::WHITE.gamma_multiply(opacity)),
+    painter.add(
+        egui::epaint::RectShape::filled(rect, radius, Color32::WHITE.gamma_multiply(opacity))
+            .with_texture(texture.id(), uv),
     );
 }
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// A single curved mask holds contrast behind the words and lets the centre
+/// of the still breathe. Its bottom edge matches the next row exactly.
+pub(super) fn stage_light(painter: &Painter, r: Rect, base: Color32, radius: f32) {
+    let mut mesh = Mesh::default();
+    const COLS: u32 = 32;
+    const ROWS: u32 = 24;
+    mesh.vertices.reserve(((COLS + 1) * (ROWS + 1)) as usize);
+    mesh.indices.reserve((6 * COLS * ROWS) as usize);
+    for row in 0..=ROWS {
+        let v = row as f32 / ROWS as f32;
+        let y = 0.5 - 0.5 * (v * std::f32::consts::PI).cos();
+        let d = (radius - y.min(1. - y) * r.height()).max(0.);
+        let dx = radius - (radius * radius - d * d).max(0.).sqrt();
+        let bottom = smooth((y - 0.57) / 0.43);
+        let strength = 0.78 + 0.22 * smooth(y * 2.8);
+        let tint = base.lerp_to_gamma(Color32::BLACK, 0.2 * (1. - bottom));
+        for col in 0..=COLS {
+            let x = col as f32 / COLS as f32;
+            let pos = r.min + vec2(dx + (r.width() - 2. * dx) * x, r.height() * y);
+            let side = 1. - smooth((x - 0.03) / (0.57 + 0.12 * y));
+            let shade = (0.91 * side + 0.06) * strength;
+            mesh.colored_vertex(pos, tint.gamma_multiply(shade + (1. - shade) * bottom));
+            if row != 0 && col != 0 {
+                let k = row * (COLS + 1) + col;
+                mesh.add_triangle(k - COLS - 2, k - 1, k);
+                mesh.add_triangle(k - COLS - 2, k - COLS - 1, k);
+            }
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+fn fade_to_surface(painter: &Painter, rect: Rect, color: Color32) {
+    let mut mesh = Mesh::default();
+    const STEPS: u32 = 14;
+    mesh.vertices.reserve((2 * (STEPS + 1)) as usize);
+    mesh.indices.reserve((6 * STEPS) as usize);
+    for i in 0..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let x = rect.left() + t * rect.width();
+        let c = color.gamma_multiply(smooth(t));
+        mesh.colored_vertex(pos2(x, rect.top()), c);
+        mesh.colored_vertex(pos2(x, rect.bottom()), c);
+        if i > 0 {
+            let k = 2 * i;
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k - 1, k, k + 1);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
 fn backdrop(ui: &mut Ui, texture: &TextureHandle, rect: Rect, opacity: f32) {
     let mut canvas = ui.new_child(UiBuilder::new().max_rect(rect));
     canvas.set_clip_rect(ui.clip_rect().intersect(rect));
     // Faces and titles sit in the upper part of most backdrops: when the stage
     // is wider than the image, keep the top third rather than the middle.
-    image_cover_at(&mut canvas, texture, rect, 0, opacity, vec2(0.5, 0.3));
+    image_cover_at(&mut canvas, texture, rect, 0, opacity, vec2(0.5, 0.28));
 }
 fn title_logo(ui: &Ui, texture: &TextureHandle, rect: Rect, alpha: f32) {
     let points = [
@@ -519,8 +679,17 @@ pub(super) fn paragraph(
     color: Color32,
     rows: usize,
 ) -> Arc<egui::Galley> {
-    let mut job =
-        egui::text::LayoutJob::simple(value.into(), FontId::proportional(size), color, width);
+    let font = if size >= 24. {
+        ctl::bold(size)
+    } else if size >= 18.5 {
+        ctl::semibold(size)
+    } else {
+        FontId::proportional(size)
+    };
+    let mut job = egui::text::LayoutJob::simple(value.into(), font, color, width);
+    if size >= 24. {
+        job.sections[0].format.extra_letter_spacing = -0.024 * size;
+    }
     job.wrap.max_rows = rows;
     job.wrap.break_anywhere = false;
     ui.fonts_mut(|fonts| fonts.layout_job(job))
@@ -619,6 +788,30 @@ fn episode_heading(item: &Item) -> String {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn start_screen_keeps_room_for_readable_cards_and_controls() {
+        for w in 640..=3440 {
+            let width = w as f32;
+            let usable = width - 2. * page_gutter(width);
+            let card = (usable + 20.) / resume_columns(usable) - 20.;
+            let poster = (usable + 20.) / rail_columns(usable, true) - 20.;
+            assert!((390.0..=810.0).contains(&card), "{w}: {card}");
+            assert!((135.0..=195.0).contains(&poster), "{w}: {poster}");
+            for viewport in [540., 800., 1080., 1392., 2160.] {
+                let height = hero_height(viewport, width);
+                let layout = HeroLayout::new(width, height);
+                let buttons = height - 74. - layout.controls_offset;
+                let synopsis_end =
+                    layout.copy_top + 179. + if layout.wide > 0.8 { 75. } else { 50. };
+                assert!(layout.copy_top >= 76.);
+                assert!(synopsis_end < buttons - 12.);
+                assert!(height <= 735.);
+            }
+        }
+        assert_eq!(resume_columns(1160.), 2.);
+        assert_eq!(rail_columns(2360., true), 12.);
+    }
 
     #[test]
     fn library_index_reuses_rows_and_tracks_profile_and_favorite_changes() {
@@ -790,6 +983,7 @@ mod layout_tests {
     #[test]
     fn absolute_controls_preserve_space_before_following_content() {
         let ctx = Context::default();
+        theme(&ctx);
         let _ = ctx.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
@@ -868,17 +1062,18 @@ impl Megalodon {
     }
     fn library_skeleton(&self, ui: &mut Ui) {
         let width = ui.available_width();
-        let gutter = if width < 900.0 { 32.0 } else { 60.0 };
+        let gutter = page_gutter(width);
         let height = hero_height(ui.ctx().content_rect().height(), width);
+        let layout = HeroLayout::new(width, height);
         let (hero, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         gradient(ui.painter(), hero, screen(), cinema(), true);
         let animated = self.busy && !self.preferences.reduced_motion;
         for (x, y, w, h) in [
-            (gutter, height - 320.0, 280.0, 72.0),
-            (gutter, height - 215.0, 180.0, 14.0),
-            (gutter, height - 174.0, 340.0, 14.0),
-            (gutter, height - 148.0, 260.0, 14.0),
-            (gutter, height - 74.0, 172.0, 48.0),
+            (gutter, layout.copy_top + 40., 280., 80.),
+            (gutter, layout.copy_top + 146., 180., 14.),
+            (gutter, layout.copy_top + 183., 340., 14.),
+            (gutter, layout.copy_top + 209., 260., 14.),
+            (gutter, height - 74. - layout.controls_offset, 172., 48.),
         ] {
             skeleton(
                 ui,
@@ -887,34 +1082,20 @@ impl Megalodon {
                 animated,
             );
         }
-        ui.add_space(30.0);
         let (heading, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
         skeleton(
             ui,
-            Rect::from_min_size(heading.min + vec2(gutter, 0.0), vec2(185.0, 24.0)),
+            Rect::from_min_size(heading.min + vec2(gutter, 10.0), vec2(185.0, 24.0)),
             6,
             animated,
         );
-        let columns = rail_columns(width - 2.0 * gutter, false) as usize;
+        let columns = resume_columns(width - 2.0 * gutter) as usize;
         let card = (width - 2.0 * gutter - 20.0 * (columns - 1) as f32) / columns as f32;
-        let (row, _) = ui.allocate_exact_size(vec2(width, card * 0.5625 + 48.0), Sense::hover());
+        let h = resume_height(card);
+        let (row, _) = ui.allocate_exact_size(vec2(width, h + 8.), Sense::hover());
         for i in 0..columns {
-            let pos = row.min + vec2(gutter + i as f32 * (card + 20.0), 0.0);
-            skeleton(
-                ui,
-                Rect::from_min_size(pos, vec2(card, card * 0.5625)),
-                12,
-                animated,
-            );
-            skeleton(
-                ui,
-                Rect::from_min_size(
-                    pos + vec2(0.0, card * 0.5625 + 14.0),
-                    vec2(card * 0.6, 14.0),
-                ),
-                5,
-                animated,
-            );
+            let pos = row.min + vec2(gutter + i as f32 * (card + 20.0), 4.0);
+            skeleton(ui, Rect::from_min_size(pos, vec2(card, h)), 14, animated);
         }
     }
     pub(super) fn image_alpha(&self, ctx: &Context, texture: &TextureHandle) -> f32 {
@@ -1083,18 +1264,7 @@ impl Megalodon {
         };
         let close = ctl::dialog(ctx, title, title, width, |ui| match dialog {
             Dialog::Addons => self.addons_settings(ui),
-            Dialog::Appearance => {
-                ui.label(
-                    RichText::new("Cambia el fondo y los acentos de toda la aplicación. Se aplica al momento.")
-                        .size(14.0)
-                        .color(muted()),
-                );
-                ui.add_space(16.0);
-                if let Some(id) = super::onboarding::theme_cards(ui, ctl::theme_id()) {
-                    self.apply_theme(ui.ctx(), id);
-                }
-                ui.add_space(8.0);
-            }
+            Dialog::Appearance => self.appearance(ui),
             Dialog::Experience => {
                 if ctl::toggle(
                     ui,
@@ -1251,11 +1421,18 @@ impl Megalodon {
             .order(Order::Foreground)
             .show(ctx, |ui| {
                 ui.set_min_size(vec2(width, 84.0));
-                let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, 100.0));
+                let edge = Color32::from_black_alpha(125);
                 gradient(
                     ui.painter(),
-                    rect,
+                    Rect::from_min_size(Pos2::ZERO, vec2(width, 60.)),
                     Color32::from_black_alpha(210),
+                    edge,
+                    true,
+                );
+                gradient(
+                    ui.painter(),
+                    Rect::from_min_size(pos2(0., 60.), vec2(width, 66.)),
+                    edge,
                     Color32::TRANSPARENT,
                     true,
                 );
@@ -1273,7 +1450,7 @@ impl Megalodon {
                     Color32::TRANSPARENT,
                     true,
                 );
-                let gutter = if width < 900.0 { 24.0 } else { 48.0 };
+                let gutter = page_gutter(width) - 2.;
                 let brand_rect = Rect::from_min_size(pos2(gutter, 20.0), Vec2::splat(48.0));
                 ui.place(
                     brand_rect,
@@ -1295,35 +1472,57 @@ impl Megalodon {
                     self.page = Page::Home;
                     self.avatar_picker = false;
                 }
-                let stride = if width < 850.0 { 82.0 } else { 104.0 };
+                let stride = if width < 850.0 { 84.0 } else { 107.0 };
                 let start = ((width - stride * 4.0) / 2.0)
                     .min(width - gutter - 160.0 - stride * 4.0)
                     .max(80.0);
-                for (index, (page, label)) in [
+                let destinations = [
                     (Page::Home, "Inicio"),
                     (Page::Movies, "Películas"),
                     (Page::Series, "Series"),
                     (Page::Favorites, "Favoritos"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                ];
+                let destination = if self.page == Page::Detail {
+                    self.previous
+                } else {
+                    self.page
+                };
+                let active = destinations
+                    .iter()
+                    .position(|(page, _)| *page == destination);
+                for (index, (page, label)) in destinations.into_iter().enumerate() {
                     let r = Rect::from_min_size(
-                        pos2(start + index as f32 * stride, 22.0),
-                        vec2(stride - 5.0, 44.0),
+                        pos2(start + index as f32 * stride, 22.),
+                        vec2(stride, 44.),
                     );
-                    let selected =
-                        self.page == page || (self.page == Page::Detail && self.previous == page);
-                    let response = ctl::button(ui, r, label, None, ButtonStyle::Quiet);
+                    let selected = active == Some(index);
+                    let response = ui
+                        .interact(r, Id::new(("destination", page)), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand);
                     response.widget_info(|| {
                         WidgetInfo::selected(WidgetType::Button, true, selected, label)
                     });
-                    let strength = ctl::motion(ctx, response.id.with("active-tab"), selected, 0.15);
-                    if strength > 0.0 {
-                        ui.painter().rect_filled(
-                            Rect::from_center_size(r.center_bottom() - vec2(0., 3.), vec2(26., 3.)),
-                            2,
-                            focus().gamma_multiply(strength),
+                    let strength = ctl::motion(
+                        ctx,
+                        response.id.with("ink"),
+                        selected || response.hovered() || response.has_focus(),
+                        0.18,
+                    );
+                    let ink = text_color().gamma_multiply(0.79 + 0.21 * strength);
+                    let font = ctl::semibold(if width < 850. { 15. } else { 16. });
+                    ui.painter().text(
+                        r.center() + vec2(0., 1.),
+                        Align2::CENTER_CENTER,
+                        label,
+                        font,
+                        ink,
+                    );
+                    if response.has_focus() {
+                        ui.painter().rect_stroke(
+                            r.shrink(2.),
+                            12,
+                            Stroke::new(1.5_f32, focus()),
+                            StrokeKind::Inside,
                         );
                     }
                     if response.clicked() {
@@ -1332,6 +1531,19 @@ impl Megalodon {
                         self.search.clear();
                         self.genre.clear();
                     }
+                }
+                if let Some(index) = active {
+                    let offset = if ctl::reduced(ctx) {
+                        index as f32
+                    } else {
+                        ctx.animate_value_with_time(Id::new("tab-index"), index as f32, 0.22)
+                    };
+                    let marker = pos2(start + stride * (offset + 0.5), 64.);
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(marker, vec2(24., 3.)),
+                        2,
+                        ctl::palette().primary,
+                    );
                 }
                 for (offset, icon, label, page) in [
                     (
@@ -1448,7 +1660,11 @@ impl Megalodon {
         let series = self.library_index.series.clone();
         self.rail(ui, "Tus series", &series, false, Page::Series);
     }
-    fn hero_artwork(&mut self, ctx: &Context, item: &Item) -> Option<(TextureHandle, bool)> {
+    pub(super) fn hero_artwork(
+        &mut self,
+        ctx: &Context,
+        item: &Item,
+    ) -> Option<(TextureHandle, bool)> {
         let mut fallback = None;
         for kind in ["Backdrop", "Thumb"] {
             let present = if kind == "Backdrop" {
@@ -1474,10 +1690,16 @@ impl Megalodon {
             .or(fallback)
             .map(|texture| (texture, false))
     }
+    pub(super) fn preview_artwork(&mut self, ctx: &Context) -> Option<(TextureHandle, bool)> {
+        let catalog = self.catalog.as_ref()?;
+        self.library_index.sync(catalog);
+        let f = self.library_index.featured.clone();
+        let item = f.get(self.hero).or_else(|| f.first())?;
+        self.hero_artwork(ctx, item)
+    }
+
     fn hero_ui(&mut self, ui: &mut Ui, featured: &[Item]) {
         let width = ui.available_width();
-        let stacked = width < 860.0;
-        let controls_offset = if stacked { 56.0 } else { 0.0 };
         // Keep one height and one full-width composition throughout the rotation.
         // Poster-only libraries get a slightly shorter stage with the poster's own
         // colour field behind it, never a narrow centred block or an enlarged poster.
@@ -1487,7 +1709,13 @@ impl Megalodon {
         } else {
             hero_height(ui.ctx().content_rect().height(), width)
         };
-        let gutter = if width < 900.0 { 32.0 } else { 60.0 };
+        let HeroLayout {
+            wide,
+            stacked,
+            controls_offset,
+            copy_top,
+        } = HeroLayout::new(width, height);
+        let gutter = page_gutter(width);
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let interacting = ui.input(|i| {
             !i.focused
@@ -1523,7 +1751,7 @@ impl Megalodon {
         let current = featured[self.hero].clone();
         let texture = self.hero_artwork(ui.ctx(), &current);
         if let Some(requested) = self.hero_requested.filter(|_| {
-            self.hero_old.is_none() || self.hero_changed.elapsed().as_secs_f32() >= 0.34
+            self.hero_old.is_none() || self.hero_changed.elapsed().as_secs_f32() >= 0.48
         }) {
             let target = &featured[requested];
             let art_ready = self.hero_artwork(ui.ctx(), target).is_some();
@@ -1544,9 +1772,9 @@ impl Megalodon {
         let t = if self.preferences.reduced_motion {
             1.0
         } else {
-            (self.hero_changed.elapsed().as_secs_f32() / 0.34).min(1.0)
+            (self.hero_changed.elapsed().as_secs_f32() / 0.48).min(1.0)
         };
-        let eased = 1.0 - (1.0 - t).powi(3);
+        let eased = smooth(t);
         let previous_art = self
             .hero_old
             .filter(|_| t < 1.0)
@@ -1621,24 +1849,7 @@ impl Megalodon {
         } else if texture.is_none() {
             self.placeholder(ui, &current, current.art_kind(), 1920, rect, 0);
         }
-        let left = Rect::from_min_size(rect.min, vec2(rect.width() * 0.77, rect.height()));
-        gradient(
-            ui.painter(),
-            left,
-            Color32::from_black_alpha(235),
-            Color32::TRANSPARENT,
-            false,
-        );
-        gradient(
-            ui.painter(),
-            Rect::from_min_max(
-                pos2(rect.left(), rect.top() + height * 0.61),
-                rect.right_bottom(),
-            ),
-            Color32::TRANSPARENT,
-            cinema(),
-            true,
-        );
+        stage_light(ui.painter(), rect, cinema(), 0.);
         // Portrait artwork stays intact; it never becomes an enlarged panorama.
         let paint_poster = |ui: &mut Ui, texture: &TextureHandle, alpha: f32| {
             let source = texture.size_vec2();
@@ -1676,12 +1887,9 @@ impl Megalodon {
         if let Some((texture, false)) = &texture {
             paint_poster(ui, texture, artwork_alpha);
         }
-        let content_width = (width * 0.47).clamp(310.0, 560.0);
+        let content_width = (width * 0.435).clamp(310.0, 530.0 + wide * 70.);
         let mut copy_rect = Rect::from_min_size(
-            pos2(
-                rect.left() + gutter,
-                rect.bottom() - 326.0 - controls_offset,
-            ),
+            pos2(rect.left() + gutter, rect.top() + copy_top),
             vec2(content_width, 212.0),
         );
         let (copy_item, alpha) = if let Some(old) = self.hero_old.filter(|_| t < 0.24) {
@@ -1701,12 +1909,13 @@ impl Megalodon {
             .as_deref()
             .is_none_or(|s| s.trim().is_empty())
         {
-            copy_rect = copy_rect.translate(vec2(0., 62.));
+            copy_rect = copy_rect.translate(vec2(0., 62. + wide * 30.));
         }
         if let Some(logo) = self.artwork(ui.ctx(), copy_item, "Logo", 800) {
             let size = logo.size_vec2();
-            let logo_h = (height - controls_offset - 292.0).clamp(112.0, 152.0);
-            let scale = (content_width / size.x).min(logo_h / size.y);
+            let logo_h = (height - controls_offset - 304.0).clamp(92.0, 144.0 + wide * 24.);
+            let scale =
+                ((width * 0.34).clamp(250., 462. + wide * 90.) / size.x).min(logo_h / size.y);
             let r = Rect::from_min_size(
                 copy_rect.min + vec2(0.0, 120.0 - size.y * scale),
                 size * scale,
@@ -1751,10 +1960,7 @@ impl Megalodon {
                 text_color().gamma_multiply(alpha),
             );
         }
-        let meta = [
-            copy_item
-                .community_rating
-                .map_or(String::new(), |r| format!("★ {r:.1}")),
+        let mut meta = vec![
             copy_item.year(),
             remaining(copy_item).map_or_else(
                 || copy_item.runtime(),
@@ -1766,25 +1972,51 @@ impl Megalodon {
                     }
                 },
             ),
-        ]
-        .into_iter()
-        .filter(|part| !part.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("   ");
-        text(
-            ui.painter(),
-            copy_rect.min + vec2(0.0, 142.0),
-            meta,
-            14.0,
+        ];
+        if let Some(genre) = copy_item.display_genres().first() {
+            meta.push((*genre).to_owned());
+        }
+        let mut origin = copy_rect.min + vec2(0., 142.);
+        let detail_size = 14.5 + wide * 1.5;
+        if let Some(score) = copy_item.community_rating.filter(|v| *v > 0.) {
+            ctl::icon(
+                ui.painter(),
+                Rect::from_center_size(origin + vec2(8., 10.), Vec2::splat(16.)),
+                Icon::Star,
+                ctl::palette().primary.gamma_multiply(alpha),
+            );
+            let bounds = ui.painter().text(
+                origin + vec2(22., 0.),
+                Align2::LEFT_TOP,
+                format!("{score:.1}"),
+                ctl::semibold(detail_size),
+                text_color().gamma_multiply(alpha),
+            );
+            origin.x = bounds.right() + 13.;
+        }
+        let line = meta
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("   ·   ");
+        let info = paragraph(
+            ui,
+            &line,
+            copy_rect.right() - origin.x,
+            detail_size,
             text_color().gamma_multiply(alpha),
+            1,
         );
+        ui.painter().galley(origin, info, text_color());
         let overview = paragraph(
             ui,
             copy_item.overview.as_deref().unwrap_or(""),
             content_width,
-            16.0,
-            Color32::from_rgb(213, 215, 220).gamma_multiply(alpha),
-            2,
+            16.0 + wide * 2.,
+            text_color()
+                .lerp_to_gamma(muted(), 0.18)
+                .gamma_multiply(alpha),
+            if wide > 0.8 { 3 } else { 2 },
         );
         ui.painter().galley(
             copy_rect.min + vec2(0.0, 179.0),
@@ -1797,7 +2029,7 @@ impl Megalodon {
             .painter()
             .layout_no_wrap(
                 play_label.trim_start_matches('▶').trim().into(),
-                FontId::proportional(15.0),
+                ctl::semibold(16.0),
                 text_color(),
             )
             .size()
@@ -1810,11 +2042,12 @@ impl Megalodon {
         );
         let play = action(ui, button, &play_label, true);
         let info = target.is_some().then(|| {
-            action(
+            ctl::button(
                 ui,
-                Rect::from_min_size(button.right_top() + vec2(12., 0.), vec2(158., 48.)),
+                Rect::from_min_size(button.right_top() + vec2(12., 0.), vec2(188., 48.)),
                 "Más información",
-                false,
+                Some(Icon::Info),
+                ButtonStyle::Soft,
             )
         });
         if play.clicked() {
@@ -1833,7 +2066,16 @@ impl Megalodon {
         {
             self.hero_cycle_at = Instant::now();
         }
-        let thumb_width = if width < 1020.0 { 52.0 } else { 76.0 };
+        let thumb_width = if width < 1020.0 {
+            52.0
+        } else {
+            74.0 + wide * 14.
+        };
+        let thumb_y = if stacked {
+            rect.bottom() - 50.
+        } else {
+            button.center().y
+        };
         if featured.len() > 1 && !self.preferences.reduced_motion {
             let x = if stacked {
                 rect.left() + gutter + featured.len() as f32 * (thumb_width + 10.) + 6.
@@ -1847,18 +2089,26 @@ impl Megalodon {
             };
             let pause = ctl::icon_button(
                 ui,
-                Rect::from_min_size(pos2(x, rect.bottom() - 69.), Vec2::splat(44.)),
+                Rect::from_min_size(pos2(x, thumb_y - 22.), Vec2::splat(44.)),
                 icon,
                 label,
                 false,
-            )
-            .on_hover_text(label);
+            );
             if pause.clicked() {
                 self.hero_paused = !self.hero_paused;
                 self.hero_cycle_at = Instant::now();
             }
         }
         for (index, item) in featured.iter().enumerate() {
+            if featured.len() == 1 {
+                break;
+            }
+            let selected = ctl::motion(
+                ui.ctx(),
+                Id::new(("active-preview", index)),
+                self.hero == index,
+                0.28,
+            );
             let r = Rect::from_min_size(
                 pos2(
                     if stacked {
@@ -1868,9 +2118,9 @@ impl Megalodon {
                             - gutter
                             - (featured.len() - index) as f32 * (thumb_width + 10.0)
                     },
-                    rect.bottom() - 68.0,
+                    thumb_y - 21.,
                 ),
-                vec2(thumb_width, 43.0),
+                vec2(thumb_width, 42.0),
             );
             if let Some((tex, wide)) = self.hero_artwork(ui.ctx(), item) {
                 let target = if wide {
@@ -1882,21 +2132,15 @@ impl Megalodon {
                         source * (r.width() / source.x).min(r.height() / source.y),
                     )
                 };
-                image_cover(
-                    ui,
-                    &tex,
-                    target,
-                    6,
-                    if index == self.hero { 1.0 } else { 0.55 },
-                );
+                image_cover(ui, &tex, target, 6, 0.50 + selected * 0.50);
             } else {
                 skeleton(ui, r, 6, !self.preferences.reduced_motion);
             }
-            if index == self.hero {
+            if selected > 0.0 {
                 ui.painter().rect_stroke(
                     r.expand(3.0),
                     8,
-                    Stroke::new(2.0_f32, text_color()),
+                    Stroke::new(2.0_f32, ctl::palette().primary.gamma_multiply(selected)),
                     StrokeKind::Outside,
                 );
             }
@@ -1956,86 +2200,118 @@ impl Megalodon {
         if items.is_empty() {
             return;
         }
-        ui.add_space(22.0);
-        let gutter = if ui.available_width() < 900.0 {
-            32.0
-        } else {
-            60.0
-        };
+        let resume = label == "Seguir viendo";
         let width = ui.available_width();
-        let (heading, _) = ui.allocate_exact_size(vec2(width, 46.0), Sense::hover());
-        text(
-            ui.painter(),
-            heading.min + vec2(gutter, 6.0),
-            label,
-            25.0,
+        let gutter = page_gutter(width);
+        let usable = width - 2. * gutter;
+        let columns = if resume {
+            resume_columns(usable)
+        } else {
+            rail_columns(usable, poster)
+        };
+        let card_width = (usable - 20. * (columns - 1.)) / columns;
+        let stride = columns * (card_width + 20.);
+        let (heading, _) = ui.allocate_exact_size(vec2(width, 44.), Sense::hover());
+        let origin = heading.left_center() + vec2(gutter, 0.);
+        let size = 22. + 3. * smooth((width - 800.) / 400.) + 2. * smooth((width - 1400.) / 900.);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), ctl::bold(size), text_color());
+        let end = origin.x + galley.size().x;
+        ui.painter().galley(
+            origin - vec2(0., galley.size().y * 0.5),
+            galley,
             text_color(),
         );
-        if self.page != destination
-            && ctl::button(
-                ui,
-                Rect::from_min_size(
-                    pos2(heading.right() - gutter - 184.0, heading.top()),
-                    vec2(88.0, 40.0),
-                ),
-                "Ver todo",
-                None,
-                ButtonStyle::Quiet,
-            )
-            .clicked()
-        {
-            self.page = destination;
-            self.search.clear();
-            self.genre.clear();
-        }
-        let stride = width - 2.0 * gutter;
-        let limit = self.rail_limits.get(label).copied().unwrap_or(f32::MAX);
-        for (direction, x, glyph) in [
-            (-1.0, heading.right() - gutter - 88.0, Icon::Back),
-            (1.0, heading.right() - gutter - 40.0, Icon::Forward),
-        ] {
-            let offset = self
-                .rail_targets
-                .get(label)
-                .or_else(|| self.rail_offsets.get(label))
-                .copied()
-                .unwrap_or(0.0)
-                .min(limit);
-            let enabled = if direction < 0.0 {
-                offset > 0.5
-            } else {
-                offset < limit - 0.5
-            };
-            let rect = Rect::from_min_size(pos2(x, heading.top()), Vec2::splat(44.0));
-            let mut arrow_ui = ui.new_child(
-                UiBuilder::new()
-                    .id_salt((label, direction as i32))
-                    .max_rect(rect),
+        if self.page != destination {
+            let r = Rect::from_min_max(
+                pos2(origin.x, heading.top()),
+                pos2(end + 38., heading.bottom()),
             );
-            if !enabled {
-                arrow_ui.disable();
-            }
-            if ctl::icon_button(
-                &mut arrow_ui,
-                rect,
-                glyph,
-                if direction < 0.0 {
-                    "Anteriores"
-                } else {
-                    "Siguientes"
-                },
-                false,
-            )
-            .clicked()
-            {
-                self.rail_targets.insert(
-                    label.into(),
-                    (offset + direction * stride).clamp(0.0, limit),
+            let link = ui
+                .interact(r, Id::new(("all", label)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            link.widget_info(|| {
+                WidgetInfo::labeled(WidgetType::Button, true, format!("Ver todo · {label}"))
+            });
+            let hover = ctl::motion(
+                ui.ctx(),
+                link.id.with("more"),
+                link.hovered() || link.has_focus(),
+                0.18,
+            );
+            let shift = if ctl::reduced(ui.ctx()) {
+                0.
+            } else {
+                hover * 3.
+            };
+            ctl::icon(
+                ui.painter(),
+                Rect::from_center_size(pos2(end + 16. + shift, origin.y + 2.), Vec2::splat(22.)),
+                Icon::Forward,
+                muted().lerp_to_gamma(text_color(), hover),
+            );
+            if link.has_focus() {
+                ui.painter().rect_stroke(
+                    r.expand(2.),
+                    10,
+                    Stroke::new(1.5_f32, focus()),
+                    StrokeKind::Inside,
                 );
             }
+            if link.clicked() {
+                self.page = destination;
+                self.search.clear();
+                self.genre.clear();
+            }
         }
-        let columns = rail_columns(width - 2.0 * gutter, poster);
-        let card_width = (width - 2.0 * gutter - 20.0 * (columns - 1.0)) / columns;
+        let limit = self.rail_limits.get(label).copied().unwrap_or(f32::MAX);
+        if items.len().min(50) > columns as usize {
+            for (direction, x, glyph) in [
+                (-1.0, heading.right() - gutter - 84., Icon::Back),
+                (1.0, heading.right() - gutter - 38., Icon::Forward),
+            ] {
+                let offset = self
+                    .rail_targets
+                    .get(label)
+                    .or_else(|| self.rail_offsets.get(label))
+                    .copied()
+                    .unwrap_or(0.0)
+                    .min(limit);
+                let enabled = if direction < 0.0 {
+                    offset > 0.5
+                } else {
+                    offset < limit - 0.5
+                };
+                let rect = Rect::from_min_size(pos2(x, heading.top()), Vec2::splat(44.0));
+                let mut arrow_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt((label, direction as i32))
+                        .max_rect(rect),
+                );
+                if !enabled {
+                    arrow_ui.disable();
+                }
+                if ctl::icon_button(
+                    &mut arrow_ui,
+                    rect,
+                    glyph,
+                    if direction < 0.0 {
+                        "Anteriores"
+                    } else {
+                        "Siguientes"
+                    },
+                    false,
+                )
+                .clicked()
+                {
+                    self.rail_targets.insert(
+                        label.into(),
+                        (offset + direction * stride).clamp(0.0, limit),
+                    );
+                }
+            }
+        }
         if let Some(target) = self.rail_targets.get(label).copied() {
             let offset = self.rail_offsets.entry(label.into()).or_default();
             *offset = if self.preferences.reduced_motion {
@@ -2094,19 +2370,19 @@ impl Megalodon {
                 false,
             );
         }
-        ui.add_space(20.0);
+        ui.add_space(10.0);
     }
     fn card(&mut self, ui: &mut Ui, item: &Item, width: f32, poster: bool, row: &str) {
-        let height = if poster {
+        let resume = row == "Seguir viendo";
+        let height = if resume {
+            resume_height(width)
+        } else if poster {
             width * 1.5
         } else {
-            width * 9.0 / 16.0
+            width * 9. / 16.
         };
-        let resume = row == "Seguir viendo";
-        // Retain a neighbour for keyboard navigation without laying out the
-        // text of every off-screen title on each scroll or animation frame.
         let (rect, _) = ui.allocate_exact_size(
-            vec2(width, height + if poster { 56.0 } else { 74.0 }),
+            vec2(width, height + if resume { 8. } else { 56. }),
             Sense::hover(),
         );
         if !ui
@@ -2116,42 +2392,24 @@ impl Megalodon {
         {
             return;
         }
-        let copy_width = if resume { width - 46.0 } else { width };
         let (title, metadata) = card_copy(item);
+        let text_width = if resume { width * 0.49 - 44. } else { width };
         let title_galley = paragraph(
             ui,
             title,
-            copy_width,
-            if resume { 17.0 } else { 15.0 },
+            text_width,
+            if resume { 19. } else { 16. },
             text_color(),
-            if poster { 2 } else { 1 },
+            if poster || resume { 2 } else { 1 },
         );
-        let metadata_galley = paragraph(
-            ui,
-            &metadata,
-            copy_width,
-            if resume { 14.0 } else { 13.0 },
-            muted(),
-            if !poster && item.kind == "Episode" {
-                2
-            } else {
-                1
-            },
-        );
-        // The clickable area hugs the art and its text.
-        let text_bottom = if metadata.is_empty() {
-            height + 14.0 + title_galley.size().y
-        } else {
-            height + 38.0 + metadata_galley.size().y
-        };
         let hit = Rect::from_min_size(
             rect.min,
             vec2(
                 width,
                 if resume {
-                    height + 5.
+                    height + 4.
                 } else {
-                    text_bottom + 4.0
+                    height + 18. + title_galley.size().y
                 },
             ),
         );
@@ -2190,14 +2448,30 @@ impl Megalodon {
             let image_rect =
                 Rect::from_min_size(rect.min + vec2(0.0, 4.0 - lift), vec2(width, height));
             let kind = if poster { "Primary" } else { item.art_kind() };
-            if let Some(texture) = self.artwork(ui.ctx(), item, kind, width.ceil() as u32) {
-                let alpha = self.image_alpha(ui.ctx(), &texture);
-                if alpha < 1.0 {
-                    skeleton(ui, image_rect, 12, false);
-                }
-                image_cover(ui, &texture, image_rect, 12, alpha);
+            let art = if resume {
+                Rect::from_min_size(image_rect.min, vec2(width * 0.55, height))
             } else {
-                self.placeholder(ui, item, kind, width.ceil() as u32, image_rect, 10);
+                image_rect
+            };
+            let texture = self.artwork(ui.ctx(), item, kind, art.width().ceil() as u32);
+            let alpha = texture
+                .as_ref()
+                .map_or(0., |tex| self.image_alpha(ui.ctx(), tex));
+            let tone = texture
+                .as_ref()
+                .and_then(|tex| self.images.get(&tex.name()))
+                .and_then(|s| s.tone);
+            let base = screen().lerp_to_gamma(tone.unwrap_or(screen()), 0.42 * alpha);
+            if resume {
+                ui.painter().rect_filled(image_rect, 14, base);
+            }
+            if let Some(texture) = texture {
+                if alpha < 1. && !resume {
+                    skeleton(ui, art, 12, false);
+                }
+                image_cover(ui, &texture, art, 12, alpha);
+            } else {
+                self.placeholder(ui, item, kind, art.width().ceil() as u32, art, 12);
             }
             if resume {
                 let hovered = response.hovered() || response.has_focus();
@@ -2237,37 +2511,89 @@ impl Megalodon {
                 if let Some(frame) = frame
                     && reveal > 0.0
                 {
-                    image_cover(ui, &frame, image_rect, 10, reveal);
+                    image_cover(ui, &frame, art, 12, reveal);
                 }
-                if let Some(time) = remaining(item) {
+                // Dissolve the frame into its own sampled colour, keeping a solid
+                // reading area for long episode titles on very bright stills.
+                let fade_left = image_rect.left() + width * 0.28;
+                let fade_right = art.right() - 12.;
+                fade_to_surface(
+                    ui.painter(),
+                    Rect::from_min_max(
+                        pos2(fade_left, image_rect.top()),
+                        pos2(fade_right, image_rect.bottom()),
+                    ),
+                    base,
+                );
+                ui.painter().rect_filled(
+                    Rect::from_min_size(art.right_top() - vec2(12., 0.), vec2(13., height)),
+                    0,
+                    base,
+                );
+                let left = image_rect.left() + width * 0.51;
+                let metadata_galley = paragraph(ui, &metadata, width * 0.49 - 24., 14., muted(), 2);
+                let subtitle_h = if metadata.is_empty() {
+                    0.
+                } else {
+                    metadata_galley.size().y + 4.
+                };
+                let time = remaining(item);
+                let progress_h = if time.is_some() { 34. } else { 0. };
+                let y = (image_rect.center().y
+                    - (title_galley.size().y + subtitle_h + progress_h) * 0.5)
+                    .max(image_rect.top() + 10.);
+                ui.painter()
+                    .galley(pos2(left, y), title_galley.clone(), text_color());
+                if !metadata.is_empty() {
+                    ui.painter().galley(
+                        pos2(left, y + title_galley.size().y + 4.),
+                        metadata_galley,
+                        muted(),
+                    );
+                }
+                if let Some(time) = time {
                     let label = if time == "1 min" {
                         "Queda 1 min".into()
                     } else {
                         format!("Quedan {time}")
                     };
-                    let galley = ui.painter().layout_no_wrap(
+                    let bottom = (y + title_galley.size().y + subtitle_h + 36.)
+                        .min(image_rect.bottom() - 14.);
+                    ui.painter().text(
+                        pos2(left, bottom - 10.),
+                        Align2::LEFT_BOTTOM,
                         label,
-                        FontId::proportional(13.),
-                        Color32::WHITE,
+                        FontId::proportional(13.5),
+                        muted(),
                     );
-                    let badge = Rect::from_min_size(
-                        image_rect.right_bottom() - galley.size() - vec2(24., 28.),
-                        galley.size() + vec2(14., 8.),
-                    );
-                    ui.painter()
-                        .rect_filled(badge, 6, Color32::from_black_alpha(185));
-                    ui.painter()
-                        .galley(badge.min + vec2(7., 4.), galley, Color32::WHITE);
+                    if let (Some(data), Some(total)) =
+                        (&item.user_data, item.run_time_ticks.filter(|n| *n > 0))
+                    {
+                        let track = Rect::from_min_size(
+                            pos2(left, bottom),
+                            vec2(image_rect.right() - left - 22., 3.),
+                        );
+                        ui.painter()
+                            .rect_filled(track, 2, Color32::from_white_alpha(49));
+                        let fraction =
+                            (data.playback_position_ticks as f32 / total as f32).clamp(0., 1.);
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(track.min, vec2(track.width() * fraction, 3.)),
+                            2,
+                            ctl::palette().primary,
+                        );
+                    }
                 }
-                if hover > 0.0 {
+                if hover > 0. {
+                    let center = image_rect.left_center() + vec2(width * 0.222, 0.);
                     ui.painter().circle_filled(
-                        image_rect.center(),
+                        center,
                         24.,
-                        Color32::from_black_alpha((180. * hover) as u8),
+                        Color32::from_black_alpha((175. * hover) as u8),
                     );
                     ctl::icon(
                         ui.painter(),
-                        Rect::from_center_size(image_rect.center(), Vec2::splat(27.)),
+                        Rect::from_center_size(center, Vec2::splat(25.)),
                         Icon::Play,
                         Color32::WHITE.gamma_multiply(hover),
                     );
@@ -2277,10 +2603,7 @@ impl Megalodon {
                 let mut menu_ui = ui.new_child(UiBuilder::new().id(response.id.with("menu")));
                 let more = ctl::icon_button(
                     &mut menu_ui,
-                    Rect::from_min_size(
-                        image_rect.right_bottom() + vec2(-42., 4.),
-                        Vec2::splat(42.),
-                    ),
+                    Rect::from_min_size(image_rect.right_top() + vec2(-45., 2.), Vec2::splat(42.)),
                     Icon::More,
                     &format!("Opciones de {title}"),
                     false,
@@ -2319,54 +2642,51 @@ impl Megalodon {
                     StrokeKind::Outside,
                 );
             }
-            ui.painter().galley(
-                pos2(rect.left(), image_rect.bottom() + 10.0),
-                title_galley,
-                text_color(),
-            );
-            ui.painter().galley(
-                pos2(rect.left(), image_rect.bottom() + 34.0),
-                metadata_galley,
-                muted(),
-            );
-            if item.user_data.as_ref().is_some_and(|d| d.played) {
-                ui.painter().circle_filled(
-                    image_rect.right_top() + vec2(-17.0, 17.0),
-                    10.0,
+            if !resume {
+                ui.painter().galley(
+                    pos2(rect.left(), image_rect.bottom() + 10.),
+                    title_galley,
                     text_color(),
                 );
-                ctl::icon(
-                    ui.painter(),
-                    Rect::from_center_size(
+                if item.user_data.as_ref().is_some_and(|d| d.played) {
+                    ui.painter().circle_filled(
                         image_rect.right_top() + vec2(-17.0, 17.0),
-                        vec2(15.0, 15.0),
-                    ),
-                    Icon::Check,
-                    cinema(),
-                );
-            } else if let Some(data) = &item.user_data
-                && data.playback_position_ticks > 0
-                && let Some(total) = item.run_time_ticks.filter(|n| *n > 0)
-            {
-                let rail = Rect::from_min_size(
-                    image_rect.left_bottom() + vec2(10.0, -10.0),
-                    vec2(width - 20.0, 3.0),
-                );
-                ui.painter()
-                    .rect_filled(rail, 2, Color32::from_black_alpha(100));
-                ui.painter().rect_filled(
-                    Rect::from_min_size(
-                        rail.min,
-                        vec2(
-                            rail.width()
-                                * (data.playback_position_ticks as f32 / total as f32)
-                                    .clamp(0.0, 1.0),
-                            3.0,
+                        10.0,
+                        text_color(),
+                    );
+                    ctl::icon(
+                        ui.painter(),
+                        Rect::from_center_size(
+                            image_rect.right_top() + vec2(-17.0, 17.0),
+                            vec2(15.0, 15.0),
                         ),
-                    ),
-                    2,
-                    ctl::palette().primary,
-                );
+                        Icon::Check,
+                        cinema(),
+                    );
+                } else if let Some(data) = &item.user_data
+                    && data.playback_position_ticks > 0
+                    && let Some(total) = item.run_time_ticks.filter(|n| *n > 0)
+                {
+                    let rail = Rect::from_min_size(
+                        image_rect.left_bottom() + vec2(10.0, -10.0),
+                        vec2(width - 20.0, 3.0),
+                    );
+                    ui.painter()
+                        .rect_filled(rail, 2, Color32::from_black_alpha(100));
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            rail.min,
+                            vec2(
+                                rail.width()
+                                    * (data.playback_position_ticks as f32 / total as f32)
+                                        .clamp(0.0, 1.0),
+                                3.0,
+                            ),
+                        ),
+                        2,
+                        ctl::palette().primary,
+                    );
+                }
             }
         }
         if response.clicked() && !menu_was_open {
@@ -2386,12 +2706,8 @@ impl Megalodon {
                 ui.add_space(26.0);
             }
         }
-        let gutter = if ui.available_width() < 900.0 {
-            32.0
-        } else {
-            60.0
-        };
         let width = ui.available_width();
+        let gutter = page_gutter(width);
         ui.scope_builder(
             UiBuilder::new().max_rect(Rect::from_min_max(
                 ui.cursor().min + vec2(gutter, 0.0),
@@ -2882,7 +3198,7 @@ impl Megalodon {
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let stage_width =
             ((ui.ctx().content_rect().width().max(1280.0) / 320.0).ceil() * 320.0) as u32;
-        let gutter = if width < 900.0 { 32.0 } else { 60.0 };
+        let gutter = page_gutter(width);
         if wide_art {
             if let Some(texture) = self.artwork(ui.ctx(), &item, item.art_kind(), stage_width) {
                 backdrop(ui, &texture, rect, self.image_alpha(ui.ctx(), &texture));
@@ -2988,6 +3304,8 @@ impl Megalodon {
                 bar.right_top() + vec2(14.0, -8.0),
                 if left >= 60 {
                     format!("Quedan {} h {:02} min", left / 60, left % 60)
+                } else if left == 1 {
+                    "Queda 1 min".into()
                 } else {
                     format!("Quedan {left} min")
                 },

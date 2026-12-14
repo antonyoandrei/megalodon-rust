@@ -293,6 +293,8 @@ pub struct Preferences {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProfileSettings {
+    #[serde(default)]
+    pub theme: Option<String>,
     pub auto_next: bool,
     pub reduced_motion: bool,
     pub volume: f64,
@@ -300,6 +302,7 @@ pub struct ProfileSettings {
 impl Preferences {
     pub fn current_settings(&self) -> ProfileSettings {
         ProfileSettings {
+            theme: Some(self.theme.clone()),
             auto_next: self.auto_next,
             reduced_motion: self.reduced_motion,
             volume: self.volume,
@@ -310,11 +313,20 @@ impl Preferences {
         // inherit the last person's volume or accessibility choices by accident.
         let legacy = self.current_settings();
         let defaults = self.profile_defaults.get_or_insert(legacy);
+        // All pre-existing profiles inherit the last global choice once.
+        let previous_theme = defaults
+            .theme
+            .get_or_insert_with(|| self.theme.clone())
+            .clone();
         let settings = self
             .profile_settings
             .entry(key.into())
             .or_insert_with(|| defaults.clone());
         self.auto_next = settings.auto_next;
+        self.theme = settings
+            .theme
+            .get_or_insert_with(|| previous_theme.clone())
+            .clone();
         self.reduced_motion = settings.reduced_motion;
         self.volume = settings.volume.clamp(0.0, 100.0);
     }
@@ -339,6 +351,23 @@ fn default_volume() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_profiles_keep_their_palette_until_they_pick_their_own() {
+        let legacy = json!({"auto_next":true, "volume":42., "reduced_motion":false});
+        let mut prefs: Preferences = serde_json::from_value(json!({
+            "theme":"abisal","profile_defaults":legacy, "profile_settings":{"a":legacy,"b":legacy}
+        }))
+        .unwrap();
+        prefs.activate_settings("a");
+        assert_eq!(prefs.theme, "abisal");
+        prefs.theme = "marea".into();
+        prefs.remember_settings("a");
+        prefs.activate_settings("b");
+        assert_eq!(prefs.theme, "abisal");
+        prefs.activate_settings("a");
+        assert_eq!(prefs.theme, "marea");
+    }
+
     #[test]
     fn profile_settings_migrate_once_and_do_not_follow_the_last_person() {
         let mut prefs: Preferences = serde_json::from_value(json!({
