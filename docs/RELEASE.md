@@ -1,10 +1,10 @@
-## Megalodon 0.4.0 para Windows x64
+## Megalodon 0.4.1 para Windows x64
 
-Descarga **Megalodon-0.4.0-windows-x64-setup.exe** para instalar o actualizar. Se conservan tus perfiles, el historial y las conexiones. Si prefieres la edición portátil, descomprime el archivo que termina en `-portable.zip` y abre `Megalodon.exe`.
+Descarga **Megalodon-0.4.1-windows-x64-setup.exe** para instalar o actualizar. Se conservan tus perfiles, el historial y las conexiones. Si prefieres la edición portátil, descomprime el archivo que termina en `-portable.zip` y abre `Megalodon.exe`.
 
 ### Cambios de esta versión
 
-Windows y Linux se publican por separado. La edición de Windows conserva las ubicaciones de los perfiles, el cifrado DPAPI, los servicios opcionales y el instalador con actualización al cerrar. La lectura de una carpeta reutiliza la fecha de cada archivo durante el recorrido.
+La instalación al cerrar comprueba que la descarga preparada corresponde a la publicación elegida. Windows conserva los tres modos de actualización y tus preferencias. La edición de Linux incorpora estos modos en su propia publicación.
 
 ### Correcciones anteriores
 

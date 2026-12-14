@@ -1,8 +1,8 @@
 # Megalodon
 
-## Revisión vigente 0.4.0
+## Revisión vigente 0.4.1
 
-Windows y Linux comparten interfaz, perfiles y reproducción. La primera distribución de Linux apunta a Ubuntu 24.04 x64 en X11 y Wayland. La instalación de servicios locales y el actualizador integrado siguen siendo específicos de Windows.
+Windows y Linux comparten interfaz, perfiles y reproducción. La primera distribución de Linux apunta a Ubuntu 24.04 x64 en X11 y Wayland. Las dos plataformas ofrecen actualizaciones opcionales. En Linux el paquete de Ubuntu pide autorización del sistema y el portátil se actualiza en una carpeta propia. La instalación de servicios locales sigue siendo específica de Windows.
 
 ## Revisión 0.3.9
 

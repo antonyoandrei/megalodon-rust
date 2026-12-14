@@ -20,7 +20,6 @@ pub(super) enum Dialog {
     Appearance,
     Experience,
     Metadata,
-    #[cfg(windows)]
     Updates,
     Advanced,
 }
@@ -1383,7 +1382,6 @@ impl Megalodon {
             Dialog::Appearance => ("Apariencia", 640.0),
             Dialog::Experience => ("Reproducción y movimiento", 520.0),
             Dialog::Metadata => ("Imágenes y fichas", 640.0),
-            #[cfg(windows)]
             Dialog::Updates => ("Actualizaciones", 560.0),
             Dialog::Advanced => ("Más opciones", 560.0),
         };
@@ -1412,7 +1410,6 @@ impl Megalodon {
                 }
             }
             Dialog::Metadata => self.metadata_settings(ui),
-            #[cfg(windows)]
             Dialog::Updates => self.updates_settings(ui),
             Dialog::Advanced => self.advanced_settings(ui),
         });
@@ -3705,7 +3702,6 @@ impl Megalodon {
                     },
                 ),
                 (Dialog::Addons, "Complementos", self.addons_summary()),
-                #[cfg(windows)]
                 (Dialog::Updates, "Actualizaciones", self.update_summary()),
                 (
                     Dialog::Advanced,

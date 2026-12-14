@@ -25,9 +25,12 @@ El nombre visible es Megalodon. El instalador migra su paquete anterior de `Prog
 
 Actions incorpora `MEGALODON_UPDATE_REPO` y `MEGALODON_BUILD_COMMIT` al compilar. Los modos **Avisar** e **Instalar al cerrar** consultan las publicaciones al abrir la app y cada 15 minutos. Si hay una reproducción o una transmisión, la consulta se aplaza. Se comparan la versión y la fecha de publicación de cada compilación, excluyendo el commit actual y versiones anteriores. El modo **Manual** solo consulta bajo petición.
 
-La instalación automática requiere una instalación registrada de Windows, el repositorio de origen y una publicación `build-<SHA completo>`. Megalodon descarga por HTTPS desde GitHub, contrasta el SHA-256 de GitHub con `SHA256SUMS.txt` y vuelve a verificar el archivo antes de iniciarlo. El instalador espera a que termine el proceso. Al cerrar normalmente no reabre la app. **Reiniciar y actualizar** sí la abre. Cambiar a **Manual** o **Avisar** cancela la instalación al salir.
+La instalación automática requiere el repositorio de origen. Megalodon descarga por HTTPS desde GitHub, contrasta el SHA-256 de GitHub con el archivo de sumas de cada plataforma y vuelve a verificar el paquete antes de instalarlo. Al cerrar normalmente no reabre la app. **Reiniciar y actualizar** sí la abre. Cambiar a **Manual** o **Avisar** cancela la instalación al salir.
 
-La comprobación de integridad no sustituye una firma digital. El repositorio de publicación y sus permisos de escritura son de confianza. Otras fuentes y el paquete portátil requieren intervención manual. El cliente no reutiliza `GH_TOKEN`. El instalador descargado por separado también comprueba si hay una versión posterior, salvo que se invoque con `--skip-update-check`.
+- Windows requiere una instalación registrada y una publicación `build-<SHA completo>` con `SHA256SUMS.txt`. El instalador espera a que termine el proceso.
+- Linux requiere una publicación `linux-<SHA completo>` con `SHA256SUMS-linux.txt`. Tras cerrar la interfaz, el proceso verifica y sella una copia en memoria. Para el `.deb` comprueba nombre, versión y arquitectura antes de pedir autorización a polkit para ejecutar `dpkg`. Para el portátil, valida el binario ELF y sustituye solo el ejecutable en la carpeta original. Una instalación fallida o cancelada queda pendiente de reintento manual para esa publicación.
+
+La comprobación de integridad no sustituye una firma digital. El repositorio de publicación y sus permisos de escritura son de confianza. Otras fuentes y el paquete portátil de Windows requieren intervención manual. El cliente no reutiliza `GH_TOKEN`. El instalador descargado por separado también comprueba si hay una versión posterior, salvo que se invoque con `--skip-update-check`.
 
 ## Compilar localmente
 

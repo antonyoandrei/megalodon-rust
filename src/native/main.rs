@@ -30,9 +30,7 @@ mod services;
 mod sources;
 mod sources_ui;
 mod ui;
-#[cfg(windows)]
 mod updates;
-#[cfg(windows)]
 mod updates_ui;
 
 use eframe::egui::{self, *};
@@ -66,11 +64,8 @@ enum Message {
     DriveWrites(Result<(), String>),
     TmdbStatus(u64, String),
     MetadataDone(u64, Result<usize, String>),
-    #[cfg(windows)]
     UpdateChecked(u64, Result<Option<updates::Release>, String>),
-    #[cfg(windows)]
     UpdateProgress(u64, u64, u64),
-    #[cfg(windows)]
     UpdateDownloaded(u64, Result<updates::Prepared, String>),
     Catalog(u64, Result<(Arc<Catalog>, Option<String>), String>),
     Detail(u64, String, Result<(Item, Vec<Item>), String>),
@@ -100,8 +95,9 @@ struct ImageSlot {
 struct Megalodon {
     addons: addons::State,
     metadata: metadata::State,
-    #[cfg(windows)]
     updates: updates::State,
+    #[cfg(target_os = "linux")]
+    install_tx: mpsc::Sender<updates::linux::Install>,
     #[cfg(windows)]
     services: Arc<Mutex<services::Services>>,
     #[cfg(windows)]
@@ -279,15 +275,33 @@ fn main() -> eframe::Result {
         vsync: true,
         ..Default::default()
     };
-    eframe::run_native(
+    #[cfg(target_os = "linux")]
+    let (install_tx, install_rx) = mpsc::channel::<updates::linux::Install>();
+    let result = eframe::run_native(
         WINDOW_TITLE,
         options,
-        Box::new(|cc| Ok(Box::new(Megalodon::new(cc)))),
-    )
+        Box::new(move |cc| {
+            Ok(Box::new(Megalodon::new(
+                cc,
+                #[cfg(target_os = "linux")]
+                install_tx,
+            )))
+        }),
+    );
+    #[cfg(target_os = "linux")]
+    if result.is_ok()
+        && let Ok(update) = install_rx.try_recv()
+    {
+        update.finish(_instance_lease);
+    }
+    result
 }
 
 impl Megalodon {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        #[cfg(target_os = "linux")] install_tx: mpsc::Sender<updates::linux::Install>,
+    ) -> Self {
         let rt = Arc::new(tokio::runtime::Runtime::new().expect("Runtime de la aplicación"));
         let (tx, rx) = mpsc::channel();
         #[cfg(target_os = "linux")]
@@ -362,8 +376,9 @@ impl Megalodon {
         let mut app = Self {
             addons: Default::default(),
             metadata: metadata::State::default(),
-            #[cfg(windows)]
             updates: updates::State::new(),
+            #[cfg(target_os = "linux")]
+            install_tx,
             #[cfg(windows)]
             services: Arc::new(Mutex::new(service_manager)),
             #[cfg(windows)]
@@ -451,10 +466,7 @@ impl Megalodon {
             rail_targets: HashMap::new(),
             rail_limits: HashMap::new(),
             busy: false,
-            #[cfg(windows)]
             error: source_error.or_else(Self::previous_update_error),
-            #[cfg(target_os = "linux")]
-            error: source_error,
             server,
             username: String::new(),
             password: String::new(),
@@ -530,6 +542,7 @@ impl Megalodon {
                 "picker" => app.qa_picker = true,
                 "detail" => app.qa_detail = Some("Movie"),
                 "detailseries" => app.qa_detail = Some("Series"),
+                "updates" => app.settings_dialog = Some(ui::Dialog::Updates),
                 "appearance" => app.settings_dialog = Some(ui::Dialog::Appearance),
                 "avatars" => app.open_avatar_carousel(),
                 step if step.starts_with("welcome") => {
@@ -934,20 +947,17 @@ impl Megalodon {
                     }
                 }
                 Message::Addon(request, result) => self.addons.finish(request, result),
-                #[cfg(windows)]
                 Message::UpdateChecked(request, result) => {
                     if request != self.updates.request {
                         continue;
                     }
                     self.finish_update_check(result);
                 }
-                #[cfg(windows)]
                 Message::UpdateProgress(request, done, total) => {
                     if request == self.updates.request {
                         self.updates.progress = (done, total);
                     }
                 }
-                #[cfg(windows)]
                 Message::UpdateDownloaded(request, result) => {
                     if request != self.updates.request {
                         continue;
@@ -1451,7 +1461,6 @@ impl eframe::App for Megalodon {
         });
         self.messages(ctx);
         self.poll_cast(ctx);
-        #[cfg(windows)]
         self.poll_updates(ctx);
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = file.path {
@@ -1487,7 +1496,6 @@ impl eframe::App for Megalodon {
             }
         }
         self.finish_scene(ctx);
-        #[cfg(windows)]
         self.update_notice(ctx);
         #[cfg(feature = "motion-capture")]
         self.motion_capture.frame(ctx);
@@ -1517,7 +1525,6 @@ impl eframe::App for Megalodon {
         }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        #[cfg(windows)]
         self.updates
             .cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1544,7 +1551,6 @@ impl eframe::App for Megalodon {
                 let _ = std::fs::write(data::data_dir().join("services-shutdown.txt"), error);
             }
         }
-        #[cfg(windows)]
         self.install_on_exit();
     }
 }

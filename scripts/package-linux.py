@@ -68,7 +68,7 @@ Priority: optional
 Maintainer: Megalodon <antonyoandrei@users.noreply.github.com>
 Homepage: https://github.com/antonyoandrei/megalodon-rust
 Installed-Size: {installed_size}
-Depends: libc6 (>= 2.39), libgcc-s1, libssl3t64, libdbus-1-3, libmpv2, libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal, rclone, ca-certificates
+Depends: libc6 (>= 2.39), libgcc-s1, libssl3t64, libdbus-1-3, libmpv2, libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal, rclone, ca-certificates, pkexec
 Recommends: gnome-keyring | org.freedesktop.secrets, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome, fonts-dejavu-core, xdg-utils
 Description: Native media player and library
  Play local video and connect to Google Drive, WebDAV or Jellyfin.

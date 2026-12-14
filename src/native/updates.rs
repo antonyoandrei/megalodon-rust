@@ -11,6 +11,74 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+#[cfg(windows)]
+const MAX_PACKAGE: u64 = 600_000_000;
+#[cfg(target_os = "linux")]
+const MAX_PACKAGE: u64 = 128 * 1024 * 1024;
+#[cfg(windows)]
+const TAG_PREFIX: &str = "build-";
+#[cfg(target_os = "linux")]
+const TAG_PREFIX: &str = "linux-";
+#[cfg(windows)]
+const CHECKSUMS: &str = "SHA256SUMS.txt";
+#[cfg(target_os = "linux")]
+const CHECKSUMS: &str = "SHA256SUMS-linux.txt";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Package {
+    #[cfg(windows)]
+    Setup,
+    #[cfg(target_os = "linux")]
+    Debian,
+    #[cfg(target_os = "linux")]
+    Portable,
+}
+
+impl Package {
+    pub fn current() -> Self {
+        #[cfg(windows)]
+        {
+            Self::Setup
+        }
+        #[cfg(target_os = "linux")]
+        {
+            static PACKAGE: std::sync::OnceLock<Package> = std::sync::OnceLock::new();
+            *PACKAGE.get_or_init(|| {
+                if std::env::current_exe().is_ok_and(|p| p == Path::new("/usr/bin/megalodon")) {
+                    Self::Debian
+                } else {
+                    Self::Portable
+                }
+            })
+        }
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            #[cfg(windows)]
+            Self::Setup => "-windows-x64-setup.exe",
+            #[cfg(target_os = "linux")]
+            Self::Debian => "-linux-x64.deb",
+            #[cfg(target_os = "linux")]
+            Self::Portable => "-linux-x64.tar.gz",
+        }
+    }
+
+    fn cache_name(self) -> &'static str {
+        match self {
+            #[cfg(windows)]
+            Self::Setup => "Megalodon-update.exe",
+            #[cfg(target_os = "linux")]
+            Self::Debian => "Megalodon-update.deb",
+            #[cfg(target_os = "linux")]
+            Self::Portable => "Megalodon-update.tar.gz",
+        }
+    }
+}
+
 pub const INTERVAL: Duration = Duration::from_secs(15 * 60);
 pub const CHANNEL: &str = match option_env!("MEGALODON_UPDATE_REPO") {
     Some(value) => value,
@@ -45,6 +113,7 @@ impl Mode {
 
 #[derive(Clone)]
 pub struct Release {
+    pub package: Package,
     pub name: String,
     pub version: String,
     pub url: String,
@@ -58,10 +127,10 @@ impl Release {
     pub fn automatic(&self, channel: &str) -> bool {
         !channel.is_empty()
             && self.repository.eq_ignore_ascii_case(channel)
-            && self.digest.is_some()
+            && self.digest.as_ref().is_some_and(|s| is_hex(s, 64))
             && self
                 .tag
-                .strip_prefix("build-")
+                .strip_prefix(TAG_PREFIX)
                 .is_some_and(|s| is_hex(s, 40))
     }
 }
@@ -161,6 +230,7 @@ pub fn check(repo: &str) -> Result<Option<Release>, String> {
         .parse::<i64>()
         .unwrap_or(i64::MAX);
     check_since(
+        Package::current(),
         repo,
         version(env!("CARGO_PKG_VERSION")).unwrap(),
         build,
@@ -169,6 +239,7 @@ pub fn check(repo: &str) -> Result<Option<Release>, String> {
 }
 
 fn check_since(
+    package: Package,
     repo: &str,
     current: (u64, u64, u64),
     build: i64,
@@ -195,10 +266,13 @@ fn check_since(
     }
     let releases: Vec<GithubRelease> =
         serde_json::from_slice(&bytes).map_err(|_| "Respuesta de versiones no válida.")?;
-    Ok(select_release(releases, &repo, current, build, commit))
+    Ok(select_release(
+        package, releases, &repo, current, build, commit,
+    ))
 }
 
 fn select_release(
+    package: Package,
     releases: Vec<GithubRelease>,
     repo: &str,
     current: (u64, u64, u64),
@@ -217,7 +291,7 @@ fn select_release(
     };
     // A CI build may have been compiled on a machine with a different clock.
     // Compare publication times if the installed revision is still listed.
-    let local_tag = commit.map(|id| format!("build-{id}"));
+    let local_tag = commit.map(|id| format!("{TAG_PREFIX}{id}"));
     let baseline = releases
         .iter()
         .find(|r| !r.draft && Some(&r.tag_name) == local_tag.as_ref())
@@ -226,18 +300,27 @@ fn select_release(
     let mut best = None;
     let mut best_order = (current, baseline);
     for release in releases.into_iter().filter(|r| !r.draft) {
-        let Some(installer) = release.assets.iter().find(|a| {
-            a.name.starts_with("Megalodon-") && a.name.ends_with("-windows-x64-setup.exe")
-        }) else {
+        #[cfg(target_os = "linux")]
+        if !release.tag_name.starts_with(TAG_PREFIX) {
+            continue;
+        }
+        let Some(installer) = release
+            .assets
+            .iter()
+            .find(|a| a.name.starts_with("Megalodon-") && a.name.ends_with(package.suffix()))
+        else {
             continue;
         };
-        let Some(checksum) = release.assets.iter().find(|a| a.name == "SHA256SUMS.txt") else {
+        let Some(checksum) = release.assets.iter().find(|a| a.name == CHECKSUMS) else {
             continue;
         };
-        let ver = installer
+        let Some(ver) = installer
             .name
-            .trim_start_matches("Megalodon-")
-            .trim_end_matches("-windows-x64-setup.exe");
+            .strip_prefix("Megalodon-")
+            .and_then(|s| s.strip_suffix(package.suffix()))
+        else {
+            continue;
+        };
         let Some(next) = version(ver) else { continue };
         let Some(published) = timestamp(&release) else {
             continue;
@@ -270,6 +353,7 @@ fn select_release(
         }
         best_order = (next, published);
         best = Some(Release {
+            package,
             name: release.name.unwrap_or_else(|| format!("Megalodon {ver}")),
             version: ver.into(),
             url: installer.browser_download_url.clone(),
@@ -283,12 +367,14 @@ fn select_release(
     best
 }
 
+#[derive(Clone)]
 pub struct Prepared {
     pub path: PathBuf,
     pub hash: String,
 }
 impl Prepared {
     // Keep an exclusive writer/delete lock between the final hash and CreateProcess.
+    #[cfg(windows)]
     pub fn verified_file(&self) -> Result<std::fs::File, String> {
         use std::os::windows::fs::OpenOptionsExt;
         let mut file = std::fs::OpenOptions::new()
@@ -299,13 +385,17 @@ impl Prepared {
         let mut sha = Sha256::new();
         let len = file.metadata().map_err(|_| "Paquete no disponible.")?.len();
         if len == 0
-            || len > 600_000_000
+            || len > MAX_PACKAGE
             || std::io::copy(&mut file, &mut sha).is_err()
             || format!("{:x}", sha.finalize()) != self.hash
         {
             return Err("El paquete ha cambiado. Vuelve a descargarlo.".into());
         }
         Ok(file)
+    }
+    #[cfg(target_os = "linux")]
+    pub fn verified_file(&self) -> Result<std::fs::File, String> {
+        linux::verified_snapshot(self)
     }
 }
 pub fn download(
@@ -316,7 +406,8 @@ pub fn download(
 ) -> Result<Prepared, String> {
     let repo = repository(&release.repository)?;
     if !asset_url(&release.url, &repo, &release.tag, &release.filename)
-        || !asset_url(&release.checksum_url, &repo, &release.tag, "SHA256SUMS.txt")
+        || !asset_url(&release.checksum_url, &repo, &release.tag, CHECKSUMS)
+        || release.filename != format!("Megalodon-{}{}", release.version, release.package.suffix())
     {
         return Err("La actualización no pertenece al repositorio configurado.".into());
     }
@@ -369,7 +460,7 @@ pub fn download(
     {
         return Err("El instalador y la suma publicada no coinciden.".into());
     }
-    let target = dir.join("Megalodon-update.exe");
+    let target = dir.join(release.package.cache_name());
     let prepared = Prepared {
         path: target.clone(),
         hash: expected.clone(),
@@ -384,7 +475,10 @@ pub fn download(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let temporary = target.with_extension(format!("{}-{nonce}.download", std::process::id()));
+    let temporary = dir.join(format!(
+        "Megalodon-update.{}-{nonce}.download",
+        std::process::id()
+    ));
     let result = (|| {
         let mut response = client
             .get(&release.url)
@@ -393,10 +487,10 @@ pub fn download(
             .error_for_status()
             .map_err(|_| "El paquete no está disponible.")?;
         let total = response.content_length().unwrap_or(0);
-        if total > 600_000_000 {
+        if total > MAX_PACKAGE {
             return Err("El paquete supera el tamaño permitido.".into());
         }
-        let mut file = std::fs::File::create(&temporary)
+        let mut file = std::fs::File::create_new(&temporary)
             .map_err(|_| "No se pudo guardar la actualización.")?;
         copy_verified(
             &mut response,
@@ -442,7 +536,7 @@ fn copy_verified(
             break;
         }
         read += count as u64;
-        if read > 600_000_000 {
+        if read > MAX_PACKAGE {
             return Err("Paquete demasiado grande.".into());
         }
         hash.update(&buffer[..count]);
@@ -478,6 +572,7 @@ pub struct State {
     pub ready: Option<Prepared>,
     pub error: Option<String>,
     pub dismissed: bool,
+    pub deferred_tag: Option<String>,
     pub request: u64,
     pub cancel: Arc<AtomicBool>,
     pub last_check: Option<Instant>,
@@ -488,6 +583,9 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        let installed = !cfg!(feature = "dev-preview") && linux::can_install(Package::current());
+        #[cfg(windows)]
         let installed = !cfg!(feature = "dev-preview")
             && std::env::current_exe().ok().is_some_and(|exe| {
                 std::env::var_os("LOCALAPPDATA").is_some_and(|local| {
@@ -500,6 +598,8 @@ impl State {
             });
         Self {
             installed,
+            #[cfg(target_os = "linux")]
+            deferred_tag: linux::deferred_tag(),
             ..Self::default()
         }
     }
@@ -507,6 +607,7 @@ impl State {
         self.cancel.store(true, Ordering::Relaxed);
         *self = Self {
             installed: self.installed,
+            deferred_tag: self.deferred_tag.take(),
             request: self.request.wrapping_add(1),
             ..Self::default()
         };
@@ -520,12 +621,22 @@ impl State {
             && self.ready.is_none()
             && self.last_check.is_none_or(|t| t.elapsed() >= INTERVAL)
     }
-    pub fn can_install_on_exit(&self, mode: Mode, channel: &str) -> bool {
+    pub fn should_automate(&self, mode: Mode, channel: &str) -> bool {
         mode == Mode::OnExit
             && self.installed
+            && self
+                .release
+                .as_ref()
+                .is_some_and(|r| self.deferred_tag.as_ref() != Some(&r.tag) && r.automatic(channel))
+    }
+    pub fn can_install_on_exit(&self, mode: Mode, channel: &str) -> bool {
+        self.should_automate(mode, channel)
             && !self.installing
-            && self.ready.is_some()
-            && self.release.as_ref().is_some_and(|r| r.automatic(channel))
+            && self
+                .release
+                .as_ref()
+                .zip(self.ready.as_ref())
+                .is_some_and(|(r, p)| r.digest.as_ref() == Some(&p.hash))
     }
 }
 
@@ -533,7 +644,7 @@ impl State {
 mod tests {
     use super::*;
     fn snapshot(sha: char, date: &str, version: &str) -> GithubRelease {
-        let tag = format!("build-{}", sha.to_string().repeat(40));
+        let tag = format!("{TAG_PREFIX}{}", sha.to_string().repeat(40));
         let asset = |name: &str| Asset {
             name: name.into(),
             browser_download_url: format!(
@@ -546,8 +657,11 @@ mod tests {
             name: None,
             published_at: Some(date.into()),
             assets: vec![
-                asset(&format!("Megalodon-{version}-windows-x64-setup.exe")),
-                asset("SHA256SUMS.txt"),
+                asset(&format!(
+                    "Megalodon-{version}{}",
+                    Package::current().suffix()
+                )),
+                asset(CHECKSUMS),
             ],
             tag_name: tag,
         }
@@ -565,6 +679,7 @@ mod tests {
             snapshot('e', "2026-05-01T10:00:00Z", "0.3.5"),
         ];
         let r = select_release(
+            Package::current(),
             releases,
             "me/app",
             (0, 3, 6),
@@ -572,11 +687,12 @@ mod tests {
             Some(&"d".repeat(40)),
         )
         .unwrap();
-        assert_eq!(r.tag, format!("build-{}", "b".repeat(40)));
+        assert_eq!(r.tag, format!("{TAG_PREFIX}{}", "b".repeat(40)));
         assert!(r.automatic("me/app"));
         assert!(!r.automatic("other/app"));
         assert!(
             select_release(
+                Package::current(),
                 vec![
                     snapshot('a', "2026-01-01T10:00:00Z", "0.3.6"),
                     snapshot('d', "2026-01-15T10:00:00Z", "0.3.6")
@@ -590,6 +706,7 @@ mod tests {
         );
         assert!(
             select_release(
+                Package::current(),
                 vec![snapshot('a', "2026-01-01T10:00:00Z", "0.3.6")],
                 "me/app",
                 (0, 3, 6),
@@ -598,6 +715,46 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_preserves_package_format_and_rejects_mixed_channels() {
+        for package in [Package::Debian, Package::Portable] {
+            let dated = |version| snapshot('a', "2026-03-01T10:00:00Z", version);
+            let mut linux = dated("1.0.0");
+            let deb = format!("Megalodon-1.0.0{}", Package::Debian.suffix());
+            linux.assets.push(Asset {
+                browser_download_url: format!(
+                    "https://github.com/me/app/releases/download/{}/{deb}",
+                    linux.tag_name
+                ),
+                digest: Some(format!("sha256:{}", "b".repeat(64))),
+                name: deb,
+            });
+            let mut wrong_sum = dated("2.0.0");
+            wrong_sum.assets[1].name = "SHA256SUMS.txt".into();
+            let mut windows = dated("3.0.0");
+            windows.tag_name = windows.tag_name.replace("linux-", "build-");
+            for asset in &mut windows.assets {
+                asset.browser_download_url =
+                    asset.browser_download_url.replace("/linux-", "/build-");
+            }
+            let mut release = select_release(
+                package,
+                vec![linux, windows, wrong_sum],
+                "me/app",
+                (0, 4, 0),
+                0,
+                None,
+            )
+            .unwrap();
+            assert!(release.filename.ends_with(package.suffix()));
+            assert_eq!(release.version, "1.0.0");
+            assert!(release.automatic("me/app"));
+            release.digest = None;
+            assert!(!release.automatic("me/app"));
+        }
     }
 
     #[test]
@@ -613,6 +770,7 @@ mod tests {
         state.last_check = Some(Instant::now());
         assert!(!state.due(Mode::OnExit, false));
         state.release = select_release(
+            Package::current(),
             vec![snapshot('a', "2026-01-01T10:00:00Z", "0.3.6")],
             "me/app",
             (0, 3, 6),
@@ -621,11 +779,19 @@ mod tests {
         );
         state.ready = Some(Prepared {
             path: "ignored".into(),
-            hash: String::new(),
+            hash: "a".repeat(64),
         });
         assert!(!state.can_install_on_exit(Mode::Notify, "me/app"));
         assert!(state.can_install_on_exit(Mode::OnExit, "me/app"));
         assert!(!state.can_install_on_exit(Mode::OnExit, "other/app"));
+        assert!(!state.can_install_on_exit(Mode::Manual, "me/app"));
+        state.deferred_tag = Some(state.release.as_ref().unwrap().tag.clone());
+        assert!(!state.should_automate(Mode::OnExit, "me/app"));
+        assert!(!state.can_install_on_exit(Mode::OnExit, "me/app"));
+        state.deferred_tag = Some("older".to_owned());
+        assert!(state.should_automate(Mode::OnExit, "me/app"));
+        state.ready.as_mut().unwrap().hash = "f".repeat(64);
+        assert!(!state.can_install_on_exit(Mode::OnExit, "me/app"));
         let cancel = state.cancel.clone();
         let old_request = state.request;
         state.reset();
@@ -644,7 +810,16 @@ mod tests {
             hash: format!("{:x}", Sha256::digest(b"verified")),
         };
         let handle = staged.verified_file().unwrap();
+        #[cfg(windows)]
         assert!(std::fs::write(&staged.path, b"replaced").is_err());
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::write(&staged.path, b"replaced").unwrap();
+            let mut snapshot = Vec::new();
+            (&handle).read_to_end(&mut snapshot).unwrap();
+            assert_eq!(snapshot, b"verified");
+            assert!((&handle).write_all(b"tamper").is_err());
+        }
         drop(handle);
         std::fs::write(&staged.path, b"replaced").unwrap();
         assert!(staged.verified_file().is_err());
@@ -652,9 +827,12 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     #[ignore = "Live public Releases and installer download, no installation"]
     fn published_package_from_an_older_build() {
-        let release = check_since(CHANNEL, (0, 0, 0), 0, None).unwrap().unwrap();
+        let release = check_since(Package::current(), CHANNEL, (0, 0, 0), 0, None)
+            .unwrap()
+            .unwrap();
         assert!(release.automatic(CHANNEL));
         let dir =
             std::env::temp_dir().join(format!("megalodon-updater-test-{}", std::process::id()));

@@ -209,8 +209,7 @@ impl Settings {
         data::save_json("metadata-settings.json", self)
     }
     // Public releases do not contain the optional keys used by personal builds.
-    // Retain them only on this Windows account and never override an entered key.
-    #[cfg(any(windows, test))]
+    // Retain them only on this OS account and never override an entered key.
     pub fn preserve_provider_access(&mut self) -> Result<(), String> {
         let mut next = self.clone();
         let mut changed = false;

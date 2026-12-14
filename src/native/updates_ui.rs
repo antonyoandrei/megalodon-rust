@@ -38,7 +38,7 @@ impl Megalodon {
         let bytes = std::fs::read(&failure).ok()?;
         let _ = std::fs::remove_file(failure);
         let reason = serde_json::from_slice::<String>(&bytes).ok()?;
-        Some(format!("No se pudo actualizar al cerrar. {reason}"))
+        Some(format!("No se completó la actualización. {reason}"))
     }
 
     pub(super) fn poll_updates(&mut self, ctx: &Context) {
@@ -56,13 +56,8 @@ impl Megalodon {
             ctx.request_repaint_after(remaining);
         }
         if !watching
-            && mode == Mode::OnExit
+            && self.updates.should_automate(mode, updates::CHANNEL)
             && self.updates.error.is_none()
-            && self
-                .updates
-                .release
-                .as_ref()
-                .is_some_and(|r| r.automatic(updates::CHANNEL))
             && !self.updates.checking
             && !self.updates.downloading
             && self.updates.ready.is_none()
@@ -141,7 +136,6 @@ impl Megalodon {
     }
 
     fn launch_update(&mut self, restart: bool) -> Result<(), String> {
-        use std::os::windows::process::CommandExt;
         if self.updates.installing {
             return Ok(());
         }
@@ -150,22 +144,47 @@ impl Megalodon {
             .ready
             .as_ref()
             .ok_or("Descarga la actualización primero.")?;
-        let _verified = package.verified_file()?;
         self.metadata.settings.preserve_provider_access()?;
-        let mut command = std::process::Command::new(&package.path);
-        // The Windows shortcut starts us in Programs/Megalodon. Passing that
-        // directory to the updater would keep it locked even after we exit.
-        if let Some(folder) = package.path.parent() {
-            command.current_dir(folder);
+        #[cfg(target_os = "linux")]
+        {
+            let release = self
+                .updates
+                .release
+                .as_ref()
+                .ok_or("Falta la versión de destino.")?;
+            if !self.can_automate()
+                || !release.automatic(updates::CHANNEL)
+                || release.digest.as_ref() != Some(&package.hash)
+            {
+                return Err("Descarga esta versión desde su página de publicación.".into());
+            }
+            self.install_tx
+                .send(updates::linux::Install {
+                    release: release.clone(),
+                    package: package.clone(),
+                    restart,
+                })
+                .map_err(|_| "No se pudo preparar la instalación.")?;
         }
-        command.args(["--update", "--wait-pid", &std::process::id().to_string()]);
-        if !restart {
-            command.arg("--no-restart");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _verified = package.verified_file()?;
+            let mut command = std::process::Command::new(&package.path);
+            // The Windows shortcut starts us in Programs/Megalodon. Passing that
+            // directory to the updater would keep it locked even after we exit.
+            if let Some(folder) = package.path.parent() {
+                command.current_dir(folder);
+            }
+            command.args(["--update", "--wait-pid", &std::process::id().to_string()]);
+            if !restart {
+                command.arg("--no-restart");
+            }
+            command
+                .creation_flags(0x08000000)
+                .spawn()
+                .map_err(|_| "No se pudo abrir el instalador. Vuelve a intentarlo.")?;
         }
-        command
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|_| "No se pudo abrir el instalador. Vuelve a intentarlo.")?;
         self.updates.installing = true;
         Ok(())
     }
@@ -378,6 +397,23 @@ impl Megalodon {
                 }
             }
         });
+        #[cfg(target_os = "linux")]
+        if !self.updates.installed {
+            ui.label(RichText::new("Para instalar desde la app, usa el paquete .deb o el portátil en una carpeta con permisos de escritura.").size(13.).color(muted()));
+        } else if updates::Package::current() == updates::Package::Debian {
+            ui.label(
+                RichText::new("Linux te pedirá autorización para instalar el paquete .deb.")
+                    .size(13.)
+                    .color(muted()),
+            );
+        } else {
+            ui.label(
+                RichText::new("La edición portátil actualiza el ejecutable en esta carpeta.")
+                    .size(13.)
+                    .color(muted()),
+            );
+        }
+        #[cfg(windows)]
         if !self.updates.installed {
             ui.label(
                 RichText::new(
@@ -392,6 +428,27 @@ impl Megalodon {
     }
 
     fn update_action(&mut self, ui: &mut Ui) {
+        #[cfg(target_os = "linux")]
+        if let Some(release) = &self.updates.release
+            && (!self.can_automate() || !release.automatic(updates::CHANNEL))
+        {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+            if ctl::button(
+                ui,
+                r,
+                "Ver publicación en GitHub",
+                None,
+                ButtonStyle::Primary,
+            )
+            .clicked()
+            {
+                ui.ctx().open_url(OpenUrl::new_tab(format!(
+                    "https://github.com/{}/releases/tag/{}",
+                    release.repository, release.tag
+                )));
+            }
+            return;
+        }
         if self.updates.downloading {
             let (done, total) = self.updates.progress;
             let progress = done.saturating_mul(100).checked_div(total);
@@ -452,12 +509,9 @@ impl Megalodon {
         {
             return;
         }
-        let automatic = self.update_mode() == Mode::OnExit
-            && self
-                .updates
-                .release
-                .as_ref()
-                .is_some_and(|r| r.automatic(updates::CHANNEL));
+        let automatic = self
+            .updates
+            .should_automate(self.update_mode(), updates::CHANNEL);
         let visible = self.page != Page::Settings
             && !self.updates.dismissed
             && self.addons.target.is_none()

@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 45
     env:
       MEGALODON_PUBLIC_BUILD: "1"
+      MEGALODON_UPDATE_REPO: ${{ github.repository }}
+      MEGALODON_BUILD_COMMIT: ${{ github.sha }}
       LIBGL_ALWAYS_SOFTWARE: "1"
     steps:
       - uses: actions/checkout@v7
@@ -66,6 +68,7 @@ jobs:
       - name: Build and verify Linux packages
         run: |
           python3 scripts/package-linux.py
+          MEGALODON_TEST_LINUX_PACKAGES="$PWD/dist" cargo test --locked --features desktop --bin megalodon-desktop packaged_linux_upgrades -- --ignored
           cd dist
           sha256sum -c SHA256SUMS-linux.txt
           dpkg-deb --info ./*-linux-x64.deb
