@@ -194,7 +194,7 @@ impl Relay {
                         library.config.base_url
                     ))
                     .query(&[
-                        ("DeviceId", "megalodon-rust-desktop"),
+                        ("DeviceId", crate::jellyfin::DEVICE_ID),
                         ("PlaySessionId", session.as_str()),
                     ])
                     .send()

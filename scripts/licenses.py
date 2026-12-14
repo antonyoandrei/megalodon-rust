@@ -5,13 +5,19 @@ import shutil
 import tomllib
 import urllib.request
 import os
+import argparse
 
 root = Path(__file__).resolve().parents[1]
-destination = root / 'docs/licenses'
+parser = argparse.ArgumentParser()
+parser.add_argument('--linux-output', type=Path)
+linux = parser.parse_args().linux_output
+destination = linux or root / 'docs/licenses'
 destination.mkdir(parents=True, exist_ok=True)
 packages = tomllib.loads((root / 'Cargo.lock').read_text())['package']
-packages += tomllib.loads((root / 'client/Cargo.lock').read_text())['package']
-homes = [root / '.tools/cargo', Path(os.environ.get('CARGO_HOME', Path.home() / '.cargo'))]
+homes = [Path(os.environ.get('CARGO_HOME', Path.home() / '.cargo'))]
+if not linux:
+    packages += tomllib.loads((root / 'client/Cargo.lock').read_text())['package']
+    homes.insert(0, root / '.tools/cargo')
 registries = [registry for home in homes for registry in (home / 'registry/src').glob('*')]
 inventory = []
 seen = set()
@@ -33,6 +39,9 @@ for package in packages:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
 (destination / 'rust-dependencies.json').write_text(json.dumps(inventory, indent=2), encoding='utf-8')
+if linux:
+    print(f'Collected notices for {len(inventory)} Rust packages.')
+    raise SystemExit(0)
 for filename in ['Copyright', 'LICENSE.GPL', 'LICENSE.LGPL']:
     target = destination / ('mpv-' + filename + '.txt')
     if not target.exists():

@@ -1,6 +1,10 @@
 # Megalodon
 
-## Revisión vigente 0.3.9
+## Revisión vigente 0.4.0
+
+Windows y Linux comparten interfaz, perfiles y reproducción. La primera distribución de Linux apunta a Ubuntu 24.04 x64 en X11 y Wayland. La instalación de servicios locales y el actualizador integrado siguen siendo específicos de Windows.
+
+## Revisión 0.3.9
 
 Las imágenes y sus degradados comparten un solo contorno, también a escalas fraccionarias de Windows. El instalador libera la carpeta de la aplicación antes de sustituirla al cerrar.
 
@@ -49,7 +53,7 @@ La cabeza del tiburón sigue el boceto del usuario: mandíbula abierta, hocico o
 TMDB y fanart.tv completan opcionalmente fichas e imágenes con autorización propia protegida en Windows. IDs del NFO primero; coincidencias únicas por título y año después. Arte filtrado por tipo, idioma, resolución y proporción. Se conserva el existente salvo opción explícita. No se escribe en la fuente.
 
 ## Platform
-Aplicación nativa Windows en Rust con eframe/egui y reproducción integrada mediante libmpv/OpenGL. El usuario ha autorizado reproducción e instalador el 17 de noviembre de 2026. Se conserva por separado el prototipo web Axum/Maud y Rust/Wasm.
+Aplicación nativa para Windows y Linux en Rust con eframe/egui y reproducción integrada mediante libmpv/OpenGL. El usuario ha autorizado reproducción e instalador el 17 de noviembre de 2026. Se conserva por separado el prototipo web Axum/Maud y Rust/Wasm.
 
 ## Usuario y propósito
 Cliente personal que se pueda publicar como código abierto y usar de forma genérica. Cada persona debe conectar sus propias bibliotecas y fuentes desde la aplicación. La instancia de desarrollo usa el Jellyfin del usuario; esa configuración local no define el producto.

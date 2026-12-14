@@ -606,7 +606,26 @@ impl Megalodon {
                 self.play(ctx, &next.id, false);
             }
         }
+        #[cfg(windows)]
         ctx.request_repaint_after(Duration::from_millis(if paused { 100 } else { 33 }));
+        #[cfg(target_os = "linux")]
+        {
+            // libmpv wakes egui on each video frame. The timer only covers
+            // pending actions, cache changes, audio-only media and stalled streams.
+            let fallback_ms = if self.skip_burst.is_some() || !ready || buffering {
+                32
+            } else if ended || !paused {
+                250
+            } else {
+                1000
+            };
+            ctx.request_repaint_after(Duration::from_millis(fallback_ms));
+            if let Some(wait) =
+                Duration::from_millis(2800).checked_sub(self.controls_seen.elapsed())
+            {
+                ctx.request_repaint_after(wait);
+            }
+        }
     }
 
     fn playback_menu(&mut self, ui: &mut Ui, player: &Arc<Mutex<player::Player>>) {

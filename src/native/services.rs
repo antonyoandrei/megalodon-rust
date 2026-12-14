@@ -1,7 +1,7 @@
 //! Own only processes launched by this app. Existing servers and mounts are borrowed.
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs,
     net::{SocketAddr, TcpStream},
     os::windows::{fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -40,22 +40,6 @@ pub fn local_server(base: &str) -> bool {
                 Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
             )
     })
-}
-
-pub fn instance_lock(dir: &Path) -> Result<Option<File>, String> {
-    fs::create_dir_all(dir).map_err(|_| "No se puede abrir la configuración local.")?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(dir.join("native.lock"))
-        .map_err(|_| "No se puede abrir el bloqueo de la aplicación.")?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(_) => Err("No se puede comprobar si Megalodon ya está abierto.".into()),
-    }
 }
 
 fn program_files() -> PathBuf {
@@ -446,6 +430,7 @@ pub fn prepare(dir: &Path) -> Result<LocalConfig, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::instance_lock;
     #[test]
     fn ordinary_folder_is_not_a_ready_mount() {
         let dir = std::env::temp_dir().join(format!("megalodon-mount-test-{}", std::process::id()));

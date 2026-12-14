@@ -1,5 +1,5 @@
 // A windowed app in every build: Megalodon never opens a console.
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod accounts;
 mod addons;
@@ -21,14 +21,18 @@ mod metadata_ui;
 #[cfg(feature = "motion-capture")]
 mod motion_capture;
 mod onboarding;
+mod platform;
 mod playback_ui;
 mod player;
 mod profile_ui;
+#[cfg(windows)]
 mod services;
 mod sources;
 mod sources_ui;
 mod ui;
+#[cfg(windows)]
 mod updates;
+#[cfg(windows)]
 mod updates_ui;
 
 use eframe::egui::{self, *};
@@ -52,6 +56,8 @@ enum Page {
     Profiles,
 }
 enum Message {
+    #[cfg(target_os = "linux")]
+    Activate(Option<String>),
     Addon(u64, Result<addons::Response, String>),
     Metadata(u64, metadata::Patch),
     ArtUploaded(String, String, Result<std::path::PathBuf, String>),
@@ -60,8 +66,11 @@ enum Message {
     DriveWrites(Result<(), String>),
     TmdbStatus(u64, String),
     MetadataDone(u64, Result<usize, String>),
+    #[cfg(windows)]
     UpdateChecked(u64, Result<Option<updates::Release>, String>),
+    #[cfg(windows)]
     UpdateProgress(u64, u64, u64),
+    #[cfg(windows)]
     UpdateDownloaded(u64, Result<updates::Prepared, String>),
     Catalog(u64, Result<(Arc<Catalog>, Option<String>), String>),
     Detail(u64, String, Result<(Item, Vec<Item>), String>),
@@ -72,7 +81,9 @@ enum Message {
     SourceAdded(u64, Result<sources::Source, String>),
     FolderChosen(u64, Option<std::path::PathBuf>),
     Playback(u64, Result<data::Playback, String>),
+    #[cfg(windows)]
     ServicesReady(u64, Result<String, String>),
+    #[cfg(windows)]
     ServicesPrepared(Result<(), String>),
     Receivers(u64, Result<Vec<casting::Device>, String>),
     Remote(u64, Result<Box<casting::Remote>, String>),
@@ -89,10 +100,15 @@ struct ImageSlot {
 struct Megalodon {
     addons: addons::State,
     metadata: metadata::State,
+    #[cfg(windows)]
     updates: updates::State,
+    #[cfg(windows)]
     services: Arc<Mutex<services::Services>>,
+    #[cfg(windows)]
     services_cancel: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(windows)]
     services_task: Option<tokio::task::JoinHandle<()>>,
+    #[cfg(windows)]
     services_status: String,
     rt: Arc<tokio::runtime::Runtime>,
     tx: mpsc::Sender<Message>,
@@ -129,6 +145,7 @@ struct Megalodon {
     public_images: Option<reqwest::Client>,
     library_images: Option<reqwest::Client>,
     frame: u64,
+    #[cfg(windows)]
     last_open_request_check: Instant,
     brand: TextureHandle,
     profile: Option<TextureHandle>,
@@ -195,7 +212,18 @@ const WINDOW_TITLE: &str = if cfg!(feature = "dev-preview") {
 } else {
     "Megalodon"
 };
+fn open_argument() -> Option<String> {
+    let path = std::env::args_os().skip_while(|a| a != "--open").nth(1)?;
+    // A second instance may have a different working directory.
+    std::path::absolute(path)
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
 fn main() -> eframe::Result {
+    #[cfg(windows)]
     if std::env::args().any(|a| a == "--setup-services") {
         let result = services::prepare(&data::data_dir());
         if let Err(error) = &result {
@@ -203,24 +231,20 @@ fn main() -> eframe::Result {
         }
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
-    let _instance_lease = match services::instance_lock(&data::data_dir()) {
+    let _instance_lease = match platform::instance_lock(&data::data_dir()) {
         Ok(Some(lease)) => lease,
         Ok(None) => {
-            let args: Vec<_> = std::env::args().collect();
-            if let Some(index) = args.iter().position(|a| a == "--open")
-                && let Some(path) = args.get(index + 1)
+            #[cfg(windows)]
             {
-                let _ = data::save_json("open-request.json", path);
-            }
-            use windows_sys::Win32::UI::WindowsAndMessaging::*;
-            let title: Vec<u16> = WINDOW_TITLE.encode_utf16().chain(Some(0)).collect();
-            unsafe {
-                let window = FindWindowW(std::ptr::null(), title.as_ptr());
-                if !window.is_null() {
-                    ShowWindow(window, SW_RESTORE);
-                    SetForegroundWindow(window);
+                if let Some(path) = open_argument() {
+                    let _ = data::save_json("open-request.json", &path);
                 }
+                platform::focus_existing();
             }
+            #[cfg(target_os = "linux")]
+            data::save_json("activate.json", &open_argument()).map_err(|error| {
+                eframe::Error::AppCreation(Box::new(std::io::Error::other(error)))
+            })?;
             return Ok(());
         }
         Err(error) => {
@@ -239,13 +263,16 @@ fn main() -> eframe::Result {
                 rgba: pixels.into_raw(),
             }
         });
-    let mut viewport = ViewportBuilder::default()
+    let viewport = ViewportBuilder::default()
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([640.0, 480.0])
         .with_title(WINDOW_TITLE);
-    if let Some(icon) = icon {
-        viewport = viewport.with_icon(icon);
-    }
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_app_id("megalodon");
+    let viewport = match icon {
+        Some(icon) => viewport.with_icon(icon),
+        None => viewport,
+    };
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
@@ -263,6 +290,15 @@ impl Megalodon {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let rt = Arc::new(tokio::runtime::Runtime::new().expect("Runtime de la aplicación"));
         let (tx, rx) = mpsc::channel();
+        #[cfg(target_os = "linux")]
+        {
+            let tx = tx.clone();
+            let ctx = cc.egui_ctx.clone();
+            rt.spawn(platform::listen_for_activation(move |path| {
+                let _ = tx.send(Message::Activate(path));
+                ctx.request_repaint();
+            }));
+        }
         // The in-app symbol is the white master over the dark interface; the
         // window and taskbar icon keep the blue version (mark.png).
         let brand_image =
@@ -319,15 +355,22 @@ impl Megalodon {
             Ok(p) => (Some(Arc::new(Mutex::new(p))), None),
             Err(e) => (None, Some(e)),
         };
+        #[cfg(windows)]
         let service_manager = services::Services::new(&data::data_dir());
+        #[cfg(windows)]
         let services_cancel = service_manager.cancel.clone();
         let mut app = Self {
             addons: Default::default(),
             metadata: metadata::State::default(),
+            #[cfg(windows)]
             updates: updates::State::new(),
+            #[cfg(windows)]
             services: Arc::new(Mutex::new(service_manager)),
+            #[cfg(windows)]
             services_cancel,
+            #[cfg(windows)]
             services_task: None,
+            #[cfg(windows)]
             services_status: String::new(),
             rt,
             tx,
@@ -379,6 +422,7 @@ impl Megalodon {
                 .build()
                 .ok(),
             frame: 0,
+            #[cfg(windows)]
             last_open_request_check: Instant::now(),
             brand,
             profile: None,
@@ -407,7 +451,10 @@ impl Megalodon {
             rail_targets: HashMap::new(),
             rail_limits: HashMap::new(),
             busy: false,
+            #[cfg(windows)]
             error: source_error.or_else(Self::previous_update_error),
+            #[cfg(target_os = "linux")]
+            error: source_error,
             server,
             username: String::new(),
             password: String::new(),
@@ -435,7 +482,7 @@ impl Megalodon {
             subtitle_position: -1,
             preferences,
             active_preferences: String::new(),
-            no_report: std::env::args().any(|a| a == "--no-report"),
+            no_report: std::env::args_os().any(|a| a == "--no-report"),
             auto_next,
             ended_at: None,
         };
@@ -468,11 +515,8 @@ impl Megalodon {
                 app.select_source(&cc.egui_ctx, &source.id);
             }
         }
-        let args: Vec<_> = std::env::args().collect();
-        if let Some(index) = args.iter().position(|a| a == "--open")
-            && let Some(path) = args.get(index + 1)
-        {
-            app.open_local(path.clone());
+        if let Some(path) = open_argument() {
+            app.open_local(path);
         }
         // Render evidence only (compiled out of release packages): start on a
         // given settings scene so dialogs can be captured without input automation.
@@ -496,6 +540,7 @@ impl Megalodon {
         }
         app
     }
+    #[cfg(windows)]
     fn start_services(&mut self, ctx: &Context) {
         self.busy = true;
         self.services_status = "Preparando conexión…".into();
@@ -521,6 +566,11 @@ impl Megalodon {
             let _ = tx.send(Message::ServicesReady(epoch, result));
             ctx.request_repaint();
         }));
+    }
+    #[cfg(target_os = "linux")]
+    fn start_services(&mut self, ctx: &Context) {
+        // A system-managed Jellyfin is reached like any remote server.
+        self.refresh(ctx, false);
     }
     fn refresh(&mut self, ctx: &Context, force: bool) {
         if self.library.is_none()
@@ -760,6 +810,14 @@ impl Megalodon {
     fn messages(&mut self, ctx: &Context) {
         while let Ok(message) = self.rx.try_recv() {
             match message {
+                #[cfg(target_os = "linux")]
+                Message::Activate(path) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    if let Some(path) = path {
+                        self.open_local(path);
+                    }
+                }
                 Message::Metadata(epoch, patch) => {
                     if epoch != self.session_epoch {
                         continue;
@@ -876,17 +934,20 @@ impl Megalodon {
                     }
                 }
                 Message::Addon(request, result) => self.addons.finish(request, result),
+                #[cfg(windows)]
                 Message::UpdateChecked(request, result) => {
                     if request != self.updates.request {
                         continue;
                     }
                     self.finish_update_check(result);
                 }
+                #[cfg(windows)]
                 Message::UpdateProgress(request, done, total) => {
                     if request == self.updates.request {
                         self.updates.progress = (done, total);
                     }
                 }
+                #[cfg(windows)]
                 Message::UpdateDownloaded(request, result) => {
                     if request != self.updates.request {
                         continue;
@@ -998,6 +1059,7 @@ impl Megalodon {
                         }
                     }
                 }
+                #[cfg(windows)]
                 Message::ServicesReady(epoch, result) => {
                     if epoch != self.session_epoch {
                         continue;
@@ -1014,6 +1076,7 @@ impl Megalodon {
                         }
                     }
                 }
+                #[cfg(windows)]
                 Message::ServicesPrepared(result) => {
                     self.busy = false;
                     match result {
@@ -1036,6 +1099,7 @@ impl Megalodon {
                             self.hero_requested = None;
                             self.hero_ready_at = None;
                             if let Some(library) = &self.library {
+                                #[cfg(windows)]
                                 if catalog.user.policy.is_administrator
                                     && let Ok(mut services) = self.services.try_lock()
                                 {
@@ -1363,6 +1427,7 @@ fn decode_image(bytes: &[u8]) -> Result<ColorImage, String> {
 impl eframe::App for Megalodon {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.frame += 1;
+        #[cfg(windows)]
         if self.last_open_request_check.elapsed() >= Duration::from_millis(250) {
             self.last_open_request_check = Instant::now();
             let request = data::data_dir().join("open-request.json");
@@ -1373,6 +1438,7 @@ impl eframe::App for Megalodon {
                 }
             }
         }
+        #[cfg(windows)]
         ctx.request_repaint_after(Duration::from_millis(250));
         ctx.data_mut(|d| d.insert_temp(Id::new("reduced-motion"), self.preferences.reduced_motion));
         controls::sync_theme(ctx, &self.preferences.theme);
@@ -1385,6 +1451,7 @@ impl eframe::App for Megalodon {
         });
         self.messages(ctx);
         self.poll_cast(ctx);
+        #[cfg(windows)]
         self.poll_updates(ctx);
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = file.path {
@@ -1420,6 +1487,7 @@ impl eframe::App for Megalodon {
             }
         }
         self.finish_scene(ctx);
+        #[cfg(windows)]
         self.update_notice(ctx);
         #[cfg(feature = "motion-capture")]
         self.motion_capture.frame(ctx);
@@ -1449,6 +1517,7 @@ impl eframe::App for Megalodon {
         }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(windows)]
         self.updates
             .cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1463,15 +1532,19 @@ impl eframe::App for Megalodon {
         if let Some(player) = &self.player {
             player.lock().unwrap().shutdown();
         }
-        self.services_cancel
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        if let Some(task) = self.services_task.take() {
-            let _ = self.rt.block_on(task);
+        #[cfg(windows)]
+        {
+            self.services_cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(task) = self.services_task.take() {
+                let _ = self.rt.block_on(task);
+            }
+            let result = self.rt.block_on(self.services.lock().unwrap().stop());
+            if let Err(error) = result {
+                let _ = std::fs::write(data::data_dir().join("services-shutdown.txt"), error);
+            }
         }
-        let result = self.rt.block_on(self.services.lock().unwrap().stop());
-        if let Err(error) = result {
-            let _ = std::fs::write(data::data_dir().join("services-shutdown.txt"), error);
-        }
+        #[cfg(windows)]
         self.install_on_exit();
     }
 }

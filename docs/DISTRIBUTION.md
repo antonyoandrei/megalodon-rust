@@ -2,7 +2,11 @@
 
 Esta carpeta es el proyecto nativo independiente. No necesita archivos del proyecto hermano para compilar o instalar. Las rutas y credenciales personales se guardan fuera del repositorio. La importación del cliente anterior es opcional y solo ocurre en el equipo que ya lo tenía.
 
-## Publicar y recibir una versión
+## Dos publicaciones independientes
+
+Los flujos de Linux y Windows se ejecutan por separado en `main`. Cada uno publica su propia versión preliminar si supera las pruebas. Las ejecuciones manuales conservan los artefactos en Actions. Las etiquetas de Windows mantienen el formato `build-<SHA>`, que también usa `Instalar.ps1`. Linux usa `linux-<SHA>`, con `.deb`, `.tar.gz` y `SHA256SUMS-linux.txt`. Consulta la [guía de Linux](LINUX.md).
+
+## Publicar y recibir una versión de Windows
 
 1. Sube el contenido de esta carpeta a tu repositorio de GitHub y habilita Actions. El flujo `.github/workflows/windows.yml` compila, ejecuta las pruebas y produce instalador, portable, fuentes y hashes.
 2. Cada push a `main` publica una versión preliminar `build-<SHA completo>` una vez superadas las pruebas. Un lanzamiento manual del flujo genera artefactos sin publicarlos.

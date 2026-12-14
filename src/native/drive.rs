@@ -1,12 +1,12 @@
 //! Read-only Drive access. Helpers are children of this app, never discovered and killed by name.
 use super::{
-    data, services,
+    data,
     sources::{self, Kind, Source},
 };
-use std::os::windows::process::CommandExt;
+pub(crate) use crate::platform::{prepare_rclone as prepare, rclone_executable as executable};
 use std::{
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -14,43 +14,10 @@ use std::{
 
 fn command(exe: &Path) -> Command {
     let mut command = Command::new(exe);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+    command.stdin(Stdio::null()).stderr(Stdio::null());
     command
-        .creation_flags(0x08000000)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    command
-}
-pub fn executable() -> Option<PathBuf> {
-    if let Some(path) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|p| p.join("rclone.exe")))
-        .filter(|p| p.is_file())
-    {
-        return Some(path);
-    }
-    if let Some(drive) = services::discover(&data::data_dir())
-        .and_then(|s| s.drive)
-        .filter(|d| d.executable.is_file())
-    {
-        return Some(drive.executable);
-    }
-    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-        .join("Microsoft/WinGet/Links/rclone.exe");
-    if local.is_file() {
-        return Some(local);
-    }
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|p| p.join("rclone.exe"))
-            .find(|p| p.is_file())
-    })
-}
-pub fn prepare() -> Result<PathBuf, String> {
-    if let Some(path) = executable() {
-        return Ok(path);
-    }
-    services::install_package("Rclone.Rclone")?;
-    executable().ok_or_else(||"No se encuentra rclone después de instalarlo. Reabre Megalodon para actualizar el entorno.".into())
 }
 fn output(mut command: Command, cancel: &AtomicBool, timeout: Duration) -> Result<Vec<u8>, String> {
     let mut child = command
@@ -118,6 +85,8 @@ pub fn connect(name: &str, cancel: &AtomicBool) -> Result<Source, String> {
         "drive.readonly",
         "config_is_local",
         "true",
+        // Older distro packages lack this flag. output() always captures stdout.
+        #[cfg(windows)]
         "--no-output",
         "--config",
     ])
@@ -264,7 +233,7 @@ pub fn webdav_environment(
     password: &str,
 ) -> Result<Vec<(String, String)>, String> {
     // rclone expects its own obscured password format. Feed the plaintext through
-    // stdin, never an argument, URL or a configuration file. The saved form is DPAPI.
+    // stdin, never an argument, URL or a configuration file. The saved form is encrypted.
     let mut child = command(exe)
         .args(["obscure", "-"])
         .stdin(Stdio::piped())
@@ -330,7 +299,7 @@ pub fn connect_webdav(
             "1",
             "--dirs-only",
             "--config",
-            "NUL",
+            crate::platform::EMPTY_CONFIG,
         ])
         .envs(environment);
     output(probe, cancel, Duration::from_secs(30)).map_err(
@@ -410,6 +379,8 @@ pub fn allow_writes(config: &Path, cancel: &AtomicBool) -> Result<(), String> {
         "drive",
         "config_is_local",
         "true",
+        // Older distro packages lack this flag. output() always captures stdout.
+        #[cfg(windows)]
         "--no-output",
         "--config",
     ])
@@ -418,7 +389,7 @@ pub fn allow_writes(config: &Path, cancel: &AtomicBool) -> Result<(), String> {
 }
 fn random_id() -> Result<String, String> {
     let mut bytes = [0u8; 24];
-    getrandom::fill(&mut bytes).map_err(|_| "Windows no pudo crear una sesión segura.")?;
+    getrandom::fill(&mut bytes).map_err(|_| "No se pudo crear una sesión segura.")?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 pub struct Stream {
@@ -537,9 +508,12 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "integration: requires scripts/setup-rclone.ps1"]
+    #[ignore = "integration: requires rclone"]
     fn webdav_source_authenticates_indexes_and_streams_without_saved_plaintext() {
+        #[cfg(windows)]
         let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join(".tools/rclone/rclone.exe");
+        #[cfg(target_os = "linux")]
+        let exe = executable().expect("rclone");
         let root =
             std::env::temp_dir().join(format!("megalodon-webdav-test-{}", random_id().unwrap()));
         std::fs::create_dir_all(root.join("Serie/Season 01")).unwrap();
@@ -558,7 +532,7 @@ mod tests {
                 &addr.to_string(),
                 "--read-only",
                 "--config",
-                "NUL",
+                crate::platform::EMPTY_CONFIG,
             ])
             .env("RCLONE_USER", "fixture")
             .env("RCLONE_PASS", password)
@@ -637,9 +611,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "integration: requires scripts/setup-rclone.ps1"]
+    #[ignore = "integration: requires rclone"]
     fn bundled_drive_transport_lists_streams_ranges_and_closes_only_its_child() {
+        #[cfg(windows)]
         let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join(".tools/rclone/rclone.exe");
+        #[cfg(target_os = "linux")]
+        let exe = executable().expect("rclone");
         assert!(exe.is_file(), "Prepare the bundled rclone first");
         let root =
             std::env::temp_dir().join(format!("megalodon-drive-test-{}", random_id().unwrap()));

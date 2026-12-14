@@ -1,0 +1,104 @@
+name: Linux
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      MEGALODON_PUBLIC_BUILD: "1"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare Ubuntu desktop libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev libdbus-1-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libegl-dev libgl-dev \
+            libgl1-mesa-dri libmpv2 rclone ffmpeg fonts-dejavu-core xvfb xauth weston \
+            dbus-daemon gnome-keyring desktop-file-utils
+          rustup default stable
+          rustup component add clippy rustfmt
+          echo "MEGALODON_DATA_DIR=$RUNNER_TEMP/megalodon-test" >> "$GITHUB_ENV"
+      - name: Test libraries, local streams and WebDAV
+        run: |
+          cargo fmt --all -- --check
+          cargo check --locked --features desktop --all-targets
+          cargo clippy --locked --features desktop --bin megalodon-desktop -- -D warnings
+          cargo test --locked --features desktop --bin megalodon-desktop
+          cargo test --locked --features desktop --bin megalodon-desktop drive::tests -- --ignored --test-threads=1
+      - name: Check Secret Service in a temporary user session
+        run: |
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$(mktemp -d)" MEGALODON_TEST_KEYRING=isolated
+          export XDG_RUNTIME_DIR="$HOME/run" XDG_DATA_HOME="$HOME/data" XDG_CONFIG_HOME="$HOME/config"
+          mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
+          dbus-run-session -- bash -ec '
+            head -c 32 /dev/urandom | base64 | gnome-keyring-daemon --unlock --components=secrets > /dev/null
+            cargo test --locked --features desktop --bin megalodon-desktop linux_keyring_roundtrip -- --ignored
+          '
+      - name: Play a 4:3 video on X11 and Wayland
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          unset WAYLAND_DISPLAY
+          test_video=(cargo test --locked --features motion-capture --test linux_video -- --ignored)
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- "${test_video[@]}"
+          unset DISPLAY
+          export WAYLAND_DISPLAY=megalodon-test
+          weston --no-config --backend=headless --shell=kiosk-shell.so --width=1280 --height=800 --socket="$WAYLAND_DISPLAY" --idle-time=0 &
+          compositor=$!
+          trap 'kill "$compositor" 2>/dev/null || true' EXIT
+          for n in {1..100}; do
+            if test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"; then break; fi
+            sleep 0.1
+          done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+          dbus-run-session -- "${test_video[@]}"
+      - name: Build and verify Linux packages
+        run: |
+          python3 scripts/package-linux.py
+          cd dist
+          sha256sum -c SHA256SUMS-linux.txt
+          dpkg-deb --info ./*-linux-x64.deb
+          sudo apt-get -s install ./*-linux-x64.deb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Megalodon-linux-${{ github.sha }}
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: Megalodon-linux-${{ github.sha }}
+          path: dist
+      - name: Publish only Linux packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="linux-$GITHUB_SHA"
+          assets=(dist/*-linux-x64.deb dist/*-linux-x64.tar.gz dist/SHA256SUMS-linux.txt)
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --prerelease \
+              --title "Megalodon · Linux x64 · ${GITHUB_SHA:0:7}" --notes-file docs/RELEASE-LINUX.md
+          fi

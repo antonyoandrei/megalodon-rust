@@ -1,5 +1,3 @@
-// A windowed app in every build: Megalodon never opens a console.
-#![windows_subsystem = "windows"]
 #[allow(dead_code)]
 mod updates;
 use eframe::egui;

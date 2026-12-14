@@ -20,6 +20,7 @@ pub(super) enum Dialog {
     Appearance,
     Experience,
     Metadata,
+    #[cfg(windows)]
     Updates,
     Advanced,
 }
@@ -376,11 +377,9 @@ fn card_copy(item: &Item) -> (&str, String) {
 pub fn theme(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     let mut regular = fonts.families[&FontFamily::Proportional].clone();
-    for (name, file, first) in [
-        ("Segoe UI", "segoeui.ttf", true),
-        ("Symbols", "seguisym.ttf", false),
-    ] {
-        if let Ok(bytes) = std::fs::read(format!("C:/Windows/Fonts/{file}")) {
+    let [base, symbols, semi, bold] = platform::FONTS;
+    for (name, file, first) in [("UI", base, true), ("Symbols", symbols, false)] {
+        if let Ok(bytes) = std::fs::read(file) {
             fonts
                 .font_data
                 .insert(name.into(), Arc::new(FontData::from_owned(bytes)));
@@ -394,9 +393,11 @@ pub fn theme(ctx: &Context) {
     fonts
         .families
         .insert(FontFamily::Proportional, regular.clone());
-    for (weight, file) in [("Semibold", "seguisb.ttf"), ("Bold", "segoeuib.ttf")] {
+    for (weight, file) in [("Semibold", semi), ("Bold", bold)] {
         let mut family = regular.clone();
-        if let Ok(bytes) = std::fs::read(format!("C:/Windows/Fonts/{file}")) {
+        if weight == "Bold" && bold == semi && fonts.font_data.contains_key("Semibold") {
+            family.insert(0, "Semibold".into());
+        } else if let Ok(bytes) = std::fs::read(file) {
             fonts
                 .font_data
                 .insert(weight.into(), Arc::new(FontData::from_owned(bytes)));
@@ -1382,6 +1383,7 @@ impl Megalodon {
             Dialog::Appearance => ("Apariencia", 640.0),
             Dialog::Experience => ("Reproducción y movimiento", 520.0),
             Dialog::Metadata => ("Imágenes y fichas", 640.0),
+            #[cfg(windows)]
             Dialog::Updates => ("Actualizaciones", 560.0),
             Dialog::Advanced => ("Más opciones", 560.0),
         };
@@ -1410,6 +1412,7 @@ impl Megalodon {
                 }
             }
             Dialog::Metadata => self.metadata_settings(ui),
+            #[cfg(windows)]
             Dialog::Updates => self.updates_settings(ui),
             Dialog::Advanced => self.advanced_settings(ui),
         });
@@ -1418,6 +1421,7 @@ impl Megalodon {
         }
     }
     fn advanced_settings(&mut self, ui: &mut Ui) {
+        #[cfg(windows)]
         if self.library.is_some() && services::local_server(&self.server) {
             ui.label(
                 RichText::new(&self.services_status)
@@ -3701,6 +3705,7 @@ impl Megalodon {
                     },
                 ),
                 (Dialog::Addons, "Complementos", self.addons_summary()),
+                #[cfg(windows)]
                 (Dialog::Updates, "Actualizaciones", self.update_summary()),
                 (
                     Dialog::Advanced,

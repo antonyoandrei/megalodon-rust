@@ -59,12 +59,21 @@ struct Api {
 }
 
 impl Api {
-    fn load(path: &Path) -> Result<Self, String> {
-        // Resolve every symbol before creating a handle, and keep the DLL alive longer than all handles.
+    fn load() -> Result<Self, String> {
+        let mut error = crate::platform::MPV_ERROR.to_owned();
+        for path in crate::platform::mpv_candidates() {
+            match Self::open(&path) {
+                Ok(api) => return Ok(api),
+                Err(message) => error = message,
+            }
+        }
+        Err(error)
+    }
+
+    fn open(path: &Path) -> Result<Self, String> {
+        // Resolve every symbol before creating a handle, and keep the library alive longer than all handles.
         unsafe {
-            let dll = libloading::Library::new(path).map_err(
-                |_| "Falta libmpv-2.dll. Reinstala Megalodon o usa el paquete portátil completo.",
-            )?;
+            let dll = libloading::Library::new(path).map_err(|_| crate::platform::MPV_ERROR)?;
             macro_rules! symbol {
                 ($name:literal) => {
                     *dll.get(concat!($name, "\0").as_bytes())
@@ -128,19 +137,7 @@ unsafe extern "C" fn resolve_gl(context: *mut c_void, name: *const c_char) -> *m
 
 impl Player {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
-        let exe_dir = std::env::current_exe()
-            .map_err(|_| "No se encuentra la aplicación.")?
-            .parent()
-            .unwrap()
-            .to_owned();
-        let dll = [
-            exe_dir.join("libmpv-2.dll"),
-            Path::new(".tools/mpv/libmpv-2.dll").to_owned(),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or("No se encuentra el motor de reproducción libmpv-2.dll.")?;
-        let api = Api::load(&dll)?;
+        let api = Api::load()?;
         let handle = unsafe { (api.create)() };
         if handle.is_null() {
             return Err("No se pudo iniciar el reproductor.".into());
@@ -175,6 +172,18 @@ impl Player {
             let value = CString::new(value).unwrap();
             unsafe {
                 (player.api.option)(handle, key.as_ptr(), value.as_ptr());
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if cc.gl.as_ref().is_some_and(|gl| {
+            // SAFETY: eframe makes the GL context current for creation.
+            let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
+            crate::platform::software_renderer(&renderer)
+        }) {
+            // Mesa's software renderer can corrupt the intermediate FBO on
+            // Wayland. A single pass keeps the same GL target and avoids it.
+            unsafe {
+                (player.api.option)(handle, c"gpu-dumb-mode".as_ptr(), c"yes".as_ptr());
             }
         }
         if unsafe { (player.api.initialize)(handle) } < 0 {
@@ -228,19 +237,7 @@ impl Player {
         out: &Path,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<(), String> {
-        let exe_dir = std::env::current_exe()
-            .map_err(|_| "No se encuentra la aplicación.")?
-            .parent()
-            .unwrap()
-            .to_owned();
-        let dll = [
-            exe_dir.join("libmpv-2.dll"),
-            Path::new(".tools/mpv/libmpv-2.dll").to_owned(),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or("No se encuentra libmpv-2.dll.")?;
-        let api = Api::load(&dll)?;
+        let api = Api::load()?;
         let folder = out
             .parent()
             .ok_or("Ruta de fotograma no válida.")?
@@ -462,6 +459,15 @@ impl Player {
             },
         ];
         unsafe {
+            // egui_glow enables scissoring and premultiplied blending for UI
+            // meshes. libmpv requires both disabled, including for intermediate
+            // video textures. egui restores its state after our paint callback.
+            #[cfg(target_os = "linux")]
+            {
+                gl.disable(glow::SCISSOR_TEST);
+                gl.disable(glow::BLEND);
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            }
             (self.api.render)(self.render, params.as_mut_ptr());
         }
     }

@@ -90,24 +90,27 @@ impl Megalodon {
         self.reset_library(ctx);
         self.page = Page::Home;
         self.busy = true;
-        self.services_status = String::new();
+        #[cfg(windows)]
+        self.services_status.clear();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let epoch = self.session_epoch;
         let cancel = self.source_cancel.clone();
-        let manager = self.services.clone();
-        let handle = self.rt.handle().clone();
+        #[cfg(windows)]
+        let (manager, handle) = (self.services.clone(), self.rt.handle().clone());
         let art_folder = self.metadata.settings.art_folder.clone();
         self.rt.spawn_blocking(move || {
             // Finish an old owned local service before releasing its mount. Manual services remain running.
-            let result = handle
-                .block_on(manager.lock().unwrap().stop())
-                .and_then(|_| {
-                    files::Files::load_with_art(source, cancel, &art_folder, |cached| {
-                        let _ = tx.send(Message::CachedFiles(epoch, cached));
-                        ctx.request_repaint();
-                    })
-                });
+            #[cfg(windows)]
+            if let Err(error) = handle.block_on(manager.lock().unwrap().stop()) {
+                let _ = tx.send(Message::Files(epoch, Err(error)));
+                ctx.request_repaint();
+                return;
+            }
+            let result = files::Files::load_with_art(source, cancel, &art_folder, |cached| {
+                let _ = tx.send(Message::CachedFiles(epoch, cached));
+                ctx.request_repaint();
+            });
             let _ = tx.send(Message::Files(epoch, result));
             ctx.request_repaint();
         });
@@ -569,11 +572,14 @@ impl Megalodon {
                     self.page = Page::Settings;
                     self.busy = false;
                     self.server.clear();
-                    let manager = self.services.clone();
-                    let handle = self.rt.handle().clone();
-                    self.rt.spawn_blocking(move || {
-                        let _ = handle.block_on(manager.lock().unwrap().stop());
-                    });
+                    #[cfg(windows)]
+                    {
+                        let manager = self.services.clone();
+                        let handle = self.rt.handle().clone();
+                        self.rt.spawn_blocking(move || {
+                            let _ = handle.block_on(manager.lock().unwrap().stop());
+                        });
+                    }
                     let _ = std::fs::remove_file(data::data_dir().join("connection.json"));
                 }
             }
@@ -645,7 +651,7 @@ impl Megalodon {
             ui.add_sized(
                 vec2((ui.available_width() - 132.0).max(160.0), 44.0),
                 TextEdit::singleline(&mut self.source_editor.path)
-                    .hint_text("D:\\Películas")
+                    .hint_text(platform::FOLDER_HINT)
                     .margin(vec2(12.0, 12.0)),
             );
             let (r, _) = ui.allocate_exact_size(vec2(120.0, 44.0), Sense::hover());
@@ -676,6 +682,7 @@ impl Megalodon {
                 .color(muted())
                 .size(14.0),
         );
+        #[cfg(windows)]
         if let Some(drive) = services::discover(&data::data_dir()).and_then(|s| s.drive)
             && self.source_editor.config.is_empty()
         {
@@ -902,31 +909,8 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, password: boo
     );
     ui.add_space(8.0);
 }
-/// Windows' own file picker, limited to images.
-pub(super) fn pick_image() -> Option<std::path::PathBuf> {
-    use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let filter: Vec<u16> = "Imágenes (JPG, PNG, WebP)\0*.jpg;*.jpeg;*.png;*.webp\0\0"
-        .encode_utf16()
-        .collect();
-    let title: Vec<u16> = "Elige una imagen".encode_utf16().chain(Some(0)).collect();
-    let mut buffer = vec![0u16; 32768];
-    unsafe {
-        let mut dialog: OPENFILENAMEW = std::mem::zeroed();
-        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-        dialog.lpstrFilter = filter.as_ptr();
-        dialog.lpstrFile = buffer.as_mut_ptr();
-        dialog.nMaxFile = buffer.len() as u32;
-        dialog.lpstrTitle = title.as_ptr();
-        dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
-        if GetOpenFileNameW(&mut dialog) == 0 {
-            return None;
-        }
-    }
-    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-    Some(std::path::PathBuf::from(String::from_utf16_lossy(
-        &buffer[..len],
-    )))
-}
+use crate::platform::pick_folder;
+pub(super) use crate::platform::pick_image;
 impl Megalodon {
     /// «+» in the image picker: choose a file, normalise it, save it in the
     /// library's image folder under the title's folder, and use it.
@@ -1081,39 +1065,5 @@ impl Megalodon {
             let _ = tx.send(Message::DriveWrites(drive::allow_writes(&config, &cancel)));
             ctx.request_repaint();
         });
-    }
-}
-fn pick_folder() -> Option<std::path::PathBuf> {
-    use windows_sys::Win32::{System::Com::*, UI::Shell::*};
-    unsafe {
-        if CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 {
-            return None;
-        }
-        let title: Vec<u16> = "Elige la carpeta de tu biblioteca"
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let info = BROWSEINFOW {
-            lpszTitle: title.as_ptr(),
-            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
-            ..std::mem::zeroed()
-        };
-        let pidl = SHBrowseForFolderW(&info);
-        let mut buffer = vec![0u16; 32768];
-        let selected = if !pidl.is_null()
-            && SHGetPathFromIDListEx(pidl, buffer.as_mut_ptr(), buffer.len() as u32, 0) != 0
-        {
-            let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-            Some(std::path::PathBuf::from(String::from_utf16_lossy(
-                &buffer[..len],
-            )))
-        } else {
-            None
-        };
-        if !pidl.is_null() {
-            CoTaskMemFree(pidl.cast());
-        }
-        CoUninitialize();
-        selected
     }
 }

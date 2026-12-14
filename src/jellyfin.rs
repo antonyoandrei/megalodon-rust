@@ -251,14 +251,21 @@ pub struct Library {
     refresh: Mutex<()>,
 }
 
-pub const DEVICE_ID: &str = if cfg!(feature = "desktop") {
+pub const DEVICE: &str = if cfg!(target_os = "linux") {
+    "Linux"
+} else {
+    "Windows"
+};
+pub const DEVICE_ID: &str = if cfg!(all(feature = "desktop", target_os = "linux")) {
+    "megalodon-linux-desktop"
+} else if cfg!(feature = "desktop") {
     "megalodon-rust-desktop"
 } else {
     "megalodon-rust-local"
 };
 pub fn authorization(token: &str) -> String {
     format!(
-        "MediaBrowser Client=\"Megalodon\", Device=\"Windows\", DeviceId=\"{DEVICE_ID}\", Version=\"{}\", Token=\"{token}\"",
+        "MediaBrowser Client=\"Megalodon\", Device=\"{DEVICE}\", DeviceId=\"{DEVICE_ID}\", Version=\"{}\", Token=\"{token}\"",
         env!("CARGO_PKG_VERSION")
     )
 }

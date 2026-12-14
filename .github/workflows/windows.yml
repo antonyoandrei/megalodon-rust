@@ -71,6 +71,6 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @assets --repo $env:BUILD_REPOSITORY --clobber
           } else {
-            gh release create $tag @assets --repo $env:BUILD_REPOSITORY --target $env:BUILD_COMMIT --prerelease --title "Megalodon · $($env:BUILD_COMMIT.Substring(0,7))" --notes-file docs/RELEASE.md
+            gh release create $tag @assets --repo $env:BUILD_REPOSITORY --target $env:BUILD_COMMIT --prerelease --title "Megalodon · Windows x64 · $($env:BUILD_COMMIT.Substring(0,7))" --notes-file docs/RELEASE.md
           }
           if ($LASTEXITCODE -ne 0) { throw 'No se pudo publicar el paquete del commit.' }

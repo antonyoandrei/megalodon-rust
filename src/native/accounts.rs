@@ -71,6 +71,7 @@ pub fn remember(dir: &Path, config: &Config, user: &User) -> Result<(), String> 
 
 // Kept separate from profile sessions. Household switching uses it only to authorize
 // Jellyfin Quick Connect; the selected profile always receives its own user token.
+#[cfg(windows)]
 pub fn management_token(dir: &Path, server: &str) -> Option<String> {
     read(dir).into_iter().find_map(|session| {
         if same_server(&session.server, server) && (session.legacy_admin || session.administrator) {

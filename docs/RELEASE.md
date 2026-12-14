@@ -1,8 +1,12 @@
-## Megalodon 0.3.9 para Windows x64
+## Megalodon 0.4.0 para Windows x64
 
-Descarga **Megalodon-0.3.9-windows-x64-setup.exe** para instalar o actualizar. Se conservan tus perfiles, el historial y las conexiones. Si prefieres la edición portátil, descomprime el archivo que termina en `-portable.zip` y abre `Megalodon.exe`.
+Descarga **Megalodon-0.4.0-windows-x64-setup.exe** para instalar o actualizar. Se conservan tus perfiles, el historial y las conexiones. Si prefieres la edición portátil, descomprime el archivo que termina en `-portable.zip` y abre `Megalodon.exe`.
 
-### Correcciones de esta versión
+### Cambios de esta versión
+
+Windows y Linux se publican por separado. La edición de Windows conserva las ubicaciones de los perfiles, el cifrado DPAPI, los servicios opcionales y el instalador con actualización al cerrar. La lectura de una carpeta reutiliza la fecha de cada archivo durante el recorrido.
+
+### Correcciones anteriores
 
 - Las esquinas de las imágenes en Apariencia y Seguir viendo ya no dejan pasar puntos claros entre la foto y el degradado al cambiar de tema.
 - El instalador libera la carpeta de Megalodon antes de sustituirla en Windows, incluso si una versión anterior inició la actualización desde esa misma carpeta.

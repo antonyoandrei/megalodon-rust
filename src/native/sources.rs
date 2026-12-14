@@ -1,4 +1,4 @@
-//! Saved connections contain credentials protected by Windows; removing one never removes media.
+//! Saved connections contain credentials protected by the operating system; removing one never removes media.
 use super::{data, jellyfin::Config};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -75,10 +75,12 @@ impl Store {
             });
         }
         let mut store = Self::default();
-        if let Some(config) = data::load_connection()
-            .or_else(|| Config::load().ok())
-            .filter(|c| !c.token.is_empty())
-        {
+        let legacy = data::load_connection();
+        // Only the Windows launcher migrated credentials from local development files.
+        // A fresh Linux install must work offline, even without Secret Service.
+        #[cfg(windows)]
+        let legacy = legacy.or_else(|| Config::load().ok());
+        if let Some(config) = legacy.filter(|c| !c.token.is_empty()) {
             store.remember(&config, "Jellyfin")?;
         } else {
             store.save()?;

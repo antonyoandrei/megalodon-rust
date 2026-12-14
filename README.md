@@ -3,10 +3,10 @@
 </p>
 <h1 align="center">Megalodon</h1>
 <p align="center">
-  Tus películas y series en Windows, desde una carpeta, Google Drive, WebDAV o Jellyfin.
+  Tus películas y series en Windows y Linux, desde una carpeta, Google Drive, WebDAV o Jellyfin.
 </p>
 <p align="center">
-  <strong><a href="https://github.com/antonyoandrei/megalodon-rust/releases">Descargar para Windows x64</a></strong> ·
+  <strong><a href="https://github.com/antonyoandrei/megalodon-rust/releases">Descargas para Windows y Linux</a></strong> ·
   <a href="docs/DESKTOP.md">Guía de uso</a> ·
   <a href="docs/CONNECTIONS.md">Conexiones</a> ·
   <a href="docs/RELEASE.md">Novedades</a>
@@ -16,13 +16,19 @@ Megalodon es un reproductor de escritorio escrito en Rust con interfaz nativa en
 
 ## Instalar
 
-1. Abre [Releases](https://github.com/antonyoandrei/megalodon-rust/releases) y elige la publicación más reciente. Las compilaciones de `main` aparecen como **Pre-release**.
+### Windows x64
+
+1. Abre [Releases](https://github.com/antonyoandrei/megalodon-rust/releases) y elige la publicación más reciente de **Windows x64**. Las compilaciones de `main` aparecen como **Pre-release**.
 2. En **Assets**, descarga `Megalodon-<versión>-windows-x64-setup.exe`. Ábrelo y pulsa **Instalar Megalodon**.
 3. Crea un perfil, elige un avatar y un tema, y conecta tu primera biblioteca.
 
 Necesitas Windows 10 u 11 de 64 bits y un controlador gráfico con OpenGL. El instalador incluye el reproductor y rclone. Se instala para tu usuario de Windows y conserva tus datos al actualizar. Las compilaciones actuales no tienen firma digital.
 
 **Versión portátil.** Descarga el archivo que termina en `-windows-x64-portable.zip`, descomprímelo entero y abre `Megalodon.exe`. Las actualizaciones de esta edición son manuales.
+
+### Linux x64
+
+Elige la publicación **Linux x64**. En Ubuntu 24.04, descarga el paquete `.deb` y ejecuta `sudo apt install ./Megalodon-0.4.0-linux-x64.deb` desde la carpeta de descarga. Aparecerá en el menú de aplicaciones. La [guía de Linux](docs/LINUX.md) explica cómo usar el archivo portátil, actualizar y compilar desde el código fuente.
 
 ## Conectar una biblioteca
 
@@ -74,7 +80,7 @@ Para completar una ficha puedes elegir el cartel, el fondo o el logotipo desde e
 - **Perfiles.** Pulsa el avatar y después **+** para crear otro perfil sin contraseña. Para cambiar el tema de ese perfil abre **Ajustes → Apariencia** y compara Cine, Abisal, Marea, Ámbar, Nebulosa y Negro puro.
 - **Televisión.** Con Jellyfin hay opciones para Chromecast y DLNA. AirPlay utiliza un enlace temporal que se abre en Safari. El envío desde Drive, WebDAV o carpetas está pendiente. Consulta la [compatibilidad y los límites de transmisión](docs/CASTING.md).
 
-## Actualizaciones
+## Actualizaciones de Windows
 
 En **Ajustes → Actualizaciones** elige la opción que prefieras para este equipo.
 
@@ -98,9 +104,9 @@ Se admite el recurso `stream` del [protocolo de Stremio](https://github.com/Stre
 
 ## Datos y privacidad
 
-Los perfiles, favoritos, ajustes e historial se guardan en `%LOCALAPPDATA%\MegalodonRust`. Desinstalar conserva estos datos. Los perfiles no se sincronizan entre equipos. Cada persona que usa la misma cuenta de Windows puede cambiar de perfil.
+Los perfiles, favoritos, ajustes e historial se guardan en `%LOCALAPPDATA%\MegalodonRust` en Windows y en `$XDG_DATA_HOME/megalodon` o `~/.local/share/megalodon` en Linux. Desinstalar conserva estos datos. Los perfiles no se sincronizan entre equipos. Quien use la misma cuenta del sistema puede cambiar de perfil.
 
-Las credenciales de las conexiones y los enlaces de configuración de los complementos se protegen mediante DPAPI de Windows. Al consultar un complemento, el proveedor elegido recibe el identificador de la obra y, cuando corresponde, la temporada y el episodio. Las fuentes de imágenes consultan datos del título y no reciben el historial ni los favoritos.
+Las credenciales de las conexiones y los enlaces de configuración de los complementos se protegen mediante DPAPI en Windows y una clave de Secret Service en Linux. rclone gestiona la autorización de Drive en su propio archivo de configuración. Al consultar un complemento, el proveedor elegido recibe el identificador de la obra y, cuando corresponde, la temporada y el episodio. Las fuentes de imágenes consultan datos del título y no reciben el historial ni los favoritos.
 
 ## Desarrollo
 
@@ -124,9 +130,10 @@ Para compilar en Windows x64 necesitas Rust estable, un compilador de recursos (
 
 | Ruta | Contenido |
 | --- | --- |
-| [src/native](src/native) | Aplicación de Windows, reproductor, perfiles, fuentes, actualizador e instalador |
+| [src/native](src/native) | Aplicación nativa, reproductor, perfiles, fuentes e integración por sistema en [platform](src/native/platform) |
 | [client](client) y [static](static) | Cliente web, recursos y puente para AirPlay |
 | [scripts](scripts) | Preparación de dependencias, licencias y empaquetado |
+| [linux.yml](.github/workflows/linux.yml) | Pruebas en Wayland y X11, paquete de Ubuntu y archivo portátil de Linux |
 | [windows.yml](.github/workflows/windows.yml) | Pruebas y publicación de compilaciones de Windows |
 
 Consulta [distribución](docs/DISTRIBUTION.md) para el flujo de publicación y [cliente web](docs/WEB.md) para el puente de AirPlay. Configura tus claves de proveedores en la app. Las compilaciones privadas pueden leer `MEGALODON_TMDB_TOKEN` y `MEGALODON_FANART_KEY` desde `.local/providers.env`. Esas claves se podrían extraer del ejecutable. El empaquetado normal excluye las claves privadas. Reserva `-SkipBuild` para pruebas locales.

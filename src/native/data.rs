@@ -1,71 +1,16 @@
 use crate::jellyfin::{Config, Item, Library, valid_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
-pub fn data_dir() -> PathBuf {
-    if cfg!(feature = "dev-preview") && !cfg!(test) {
-        return PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
-            .join("MegalodonRust-Dev-Inicio");
-    }
-    std::env::var_os("MEGALODON_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-                .join("MegalodonRust")
-        })
-}
+pub(crate) use crate::platform::data_dir;
+pub(super) use crate::platform::protect;
 
 #[derive(Serialize, Deserialize)]
 struct Connection {
     server: String,
     user: Option<String>,
     protected_token: Vec<u8>,
-}
-
-pub(super) fn protect(bytes: &[u8], decrypt: bool) -> Result<Vec<u8>, String> {
-    use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: bytes.len() as u32,
-        pbData: bytes.as_ptr().cast_mut(),
-    };
-    let mut output = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: std::ptr::null_mut(),
-    };
-    // DPAPI binds the credential to this Windows account. Output belongs to LocalAlloc.
-    let ok = unsafe {
-        if decrypt {
-            CryptUnprotectData(
-                &input,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        } else {
-            CryptProtectData(
-                &input,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        }
-    };
-    if ok == 0 {
-        return Err("Windows no ha podido proteger las credenciales de esta cuenta.".into());
-    }
-    let result =
-        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
-    unsafe {
-        LocalFree(output.pbData.cast());
-    }
-    Ok(result)
 }
 
 pub fn load_connection() -> Option<Config> {
@@ -125,9 +70,21 @@ pub async fn authenticate(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "No se pudo crear la conexión.")?;
-    let response = client.post(format!("{base}/Users/AuthenticateByName"))
-        .header("Authorization", concat!("MediaBrowser Client=\"Megalodon\", Device=\"Windows\", DeviceId=\"megalodon-rust-desktop\", Version=\"", env!("CARGO_PKG_VERSION"), "\""))
-        .json(&json!({"Username":username,"Pw":password})).send().await.map_err(|_| "No podemos conectar con ese servidor.")?;
+    let response = client
+        .post(format!("{base}/Users/AuthenticateByName"))
+        .header(
+            "Authorization",
+            format!(
+                "MediaBrowser Client=\"Megalodon\", Device=\"{}\", DeviceId=\"{}\", Version=\"{}\"",
+                crate::jellyfin::DEVICE,
+                crate::jellyfin::DEVICE_ID,
+                env!("CARGO_PKG_VERSION")
+            ),
+        )
+        .json(&json!({"Username":username,"Pw":password}))
+        .send()
+        .await
+        .map_err(|_| "No podemos conectar con ese servidor.")?;
     if !response.status().is_success() {
         return Err(
             "No se ha podido iniciar sesión. Comprueba el servidor, el usuario y la contraseña."
@@ -508,7 +465,7 @@ mod tests {
         task.abort();
     }
     #[test]
-    fn connection_validation_and_windows_credential_roundtrip() {
+    fn connection_validation_and_credential_roundtrip() {
         assert_eq!(
             server_url(" https://example.org/jellyfin/ ").unwrap(),
             "https://example.org/jellyfin"

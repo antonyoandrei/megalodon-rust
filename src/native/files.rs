@@ -206,24 +206,7 @@ impl Files {
     ) -> Result<Self, String> {
         let metadata = data::data_dir().join("metadata").join(&source.id);
         let (entries, root, stream) = match &source.kind {
-            Kind::Folder { path } => (
-                walk(path, &cancel)?
-                    .into_iter()
-                    .map(|relative| {
-                        let mod_time = std::fs::metadata(path.join(&relative))
-                            .ok()
-                            .and_then(|m| m.modified().ok())
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map_or(String::new(), |t| format!("{:020}", t.as_secs()));
-                        drive::Entry {
-                            path: relative,
-                            mod_time,
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-                Some(path.clone()),
-                None,
-            ),
+            Kind::Folder { path } => (walk(path, &cancel)?, Some(path.clone()), None),
             Kind::Drive {
                 executable,
                 config,
@@ -284,7 +267,7 @@ impl Files {
                 let password = String::from_utf8(data::protect(credential, true)?)
                     .map_err(|_| "La credencial WebDAV no es válida.")?;
                 let environment = drive::webdav_environment(&exe, url, user, &password)?;
-                let config = Path::new("NUL");
+                let config = Path::new(crate::platform::EMPTY_CONFIG);
                 let cached = cached_inventory(&source.id);
                 let fresh = cached.is_none();
                 let paths = match cached {
@@ -711,7 +694,7 @@ impl Files {
                 let environment = drive::webdav_environment(&exe, url, user, &password)?;
                 drive::upload(
                     &exe,
-                    Path::new("NUL"),
+                    Path::new(crate::platform::EMPTY_CONFIG),
                     drive::WEBDAV_REMOTE,
                     relative,
                     local,
@@ -927,7 +910,7 @@ fn save_inventory(source: &str, entries: &[drive::Entry]) {
 pub fn invalidate_inventory(source: &str) {
     let _ = std::fs::remove_file(inventory_path(source));
 }
-fn walk(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, String> {
+fn walk(root: &Path, cancel: &AtomicBool) -> Result<Vec<drive::Entry>, String> {
     let root = root
         .canonicalize()
         .map_err(|_| "La carpeta ya no está disponible.")?;
@@ -941,30 +924,38 @@ fn walk(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, String> {
             .map_err(|_| "No se puede leer una carpeta de esta biblioteca.")?
         {
             let entry = entry.map_err(|_| "No se puede leer un archivo.")?;
-            let meta = entry
-                .path()
-                .symlink_metadata()
-                .map_err(|_| "Archivo no disponible.")?;
-            // Skip symlinks/junctions: a selected folder does not grant access to other roots or cycles.
-            use std::os::windows::fs::MetadataExt;
-            if meta.file_attributes() & 0x400 != 0 {
-                continue;
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Lectura cancelada.".into());
+            }
+            // DirEntry::metadata never follows symlinks. Reuse this stat for
+            // sorting by date instead of opening the path again after the walk.
+            let meta = entry.metadata().map_err(|_| "Archivo no disponible.")?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 {
+                    continue;
+                }
             }
             if meta.is_dir() {
                 pending.push(entry.path());
             } else if meta.is_file() {
-                files.push(
-                    entry
-                        .path()
-                        .strip_prefix(&root)
-                        .unwrap()
-                        .to_string_lossy()
-                        .replace('\\', "/"),
-                );
+                let full = entry.path();
+                let path = full
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let mod_time = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(String::new(), |t| format!("{:020}", t.as_secs()));
+                files.push(drive::Entry { path, mod_time });
             }
         }
     }
-    files.sort();
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
 fn read_nfo(path: &Path, item: &mut Item) {
@@ -1249,6 +1240,24 @@ mod tests {
         assert_eq!(episode_numbers("Especial.s00e02"), Some((0, 2)));
         assert!(is_video(Path::new("movie.MKV")));
         assert!(!is_video(Path::new("poster.png")));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_scan_skips_symlink_loops_and_external_files() {
+        use std::os::unix::fs::symlink;
+        let temp = std::env::temp_dir().join(format!("megalodon-links-{}", std::process::id()));
+        let root = temp.join("Vídeos");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("vídeo.mkv"), []).unwrap();
+        std::fs::write(temp.join("outside.mkv"), []).unwrap();
+        symlink(&root, root.join("loop")).unwrap();
+        symlink(temp.join("outside.mkv"), root.join("external.mkv")).unwrap();
+        let entries = walk(&root, &AtomicBool::new(false)).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "vídeo.mkv");
+        assert!(!entries[0].mod_time.is_empty());
+        assert!(walk(&root, &AtomicBool::new(true)).is_err());
+        std::fs::remove_dir_all(temp).unwrap();
     }
     #[test]
     fn image_folder_matches_titles_and_wins_over_sidecar_art() {

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 #[derive(Default)]
 pub(super) struct Capture {
     sequence: usize,
+    playback: bool,
     active: Option<(PathBuf, Instant, usize)>,
     previous: Option<Arc<ColorImage>>,
 }
@@ -29,6 +30,7 @@ impl Capture {
             return;
         };
         self.sequence += 1;
+        self.playback = matches!(key, ui::SceneKey::Player);
         let mode = if reduced { "reduced" } else { "normal" };
         let folder = PathBuf::from(root).join(format!("{mode}-{:03}", self.sequence));
         if std::fs::create_dir_all(&folder).is_err() {
@@ -64,14 +66,19 @@ impl Capture {
         });
         if let Some((folder, start, sample)) = &mut self.active {
             let ms = start.elapsed().as_millis();
-            if ms >= (*sample as u128) * 35 {
+            let interval = if self.playback { 350 } else { 35 };
+            if ms >= (*sample as u128) * interval {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::new(
                     folder.join(format!("{ms:04}ms.png")),
                 )));
                 *sample += 1;
             }
-            if ms < 420 {
-                ctx.request_repaint_after(Duration::from_millis(16));
+            if ms < if self.playback { 2100 } else { 420 } {
+                ctx.request_repaint_after(Duration::from_millis(if self.playback {
+                    100
+                } else {
+                    16
+                }));
             } else {
                 self.active = None;
             }
