@@ -28,7 +28,7 @@ Necesitas Windows 10 u 11 de 64 bits y un controlador gráfico con OpenGL. El in
 
 ### Linux x64
 
-Elige la publicación **Linux x64**. En Ubuntu 24.04, descarga el paquete `.deb` y ejecuta `sudo apt install ./Megalodon-0.4.1-linux-x64.deb` desde la carpeta de descarga. Aparecerá en el menú de aplicaciones. La [guía de Linux](docs/LINUX.md) explica cómo usar el archivo portátil, actualizar y compilar desde el código fuente.
+Elige la publicación **Linux x64**. En Ubuntu 24.04, descarga el paquete `.deb` y ejecuta `sudo apt install ./Megalodon-0.4.2-linux-x64.deb` desde la carpeta de descarga. Aparecerá en el menú de aplicaciones. La [guía de Linux](docs/LINUX.md) explica cómo usar el archivo portátil, actualizar y compilar desde el código fuente.
 
 ## Conectar una biblioteca
 
@@ -94,7 +94,7 @@ En **Ajustes → Actualizaciones** elige la opción que prefieras para este equi
 Los dos primeros modos buscan publicaciones al iniciar y cada 15 minutos. Si hay una reproducción o una transmisión, la consulta espera. La instalación automática solo está disponible con el repositorio de origen.
 
 - **Windows** requiere la aplicación instalada con el asistente.
-- **Linux** permite actualizar el `.deb` con autorización del sistema o el portátil en una carpeta propia con permiso de escritura. Si usas Linux 0.4.0, instala la 0.4.1 una vez para activar estas opciones. Consulta la [guía de actualización](docs/LINUX.md#actualizaciones).
+- **Linux** permite actualizar el `.deb` con autorización del sistema o el portátil en una carpeta propia con permiso de escritura. Si usas Linux 0.4.0, instala la versión actual una vez para activar estas opciones. Consulta la [guía de actualización](docs/LINUX.md#actualizaciones).
 
 Cada cambio que llega a `main` y supera las pruebas genera una publicación identificada por su commit. La app puede distinguir dos compilaciones con el mismo número de versión. Para recibirlas en otro PC basta con instalar Megalodon una vez y elegir **Instalar al cerrar** en ese equipo. No necesitas Git ni Rust para actualizar la aplicación.
 
