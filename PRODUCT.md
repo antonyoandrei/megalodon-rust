@@ -1,6 +1,10 @@
 # Megalodon
 
-## Revisión vigente 0.4.1
+## Revisión vigente 0.4.2
+
+Megalodon ofrece los subtítulos guardados junto al vídeo en Drive, WebDAV y carpetas locales. Cargan en segundo plano y no se activan solos. Si un archivo puede pertenecer a varios vídeos, no se ofrece.
+
+## Revisión 0.4.1
 
 Windows y Linux comparten interfaz, perfiles y reproducción. La primera distribución de Linux apunta a Ubuntu 24.04 x64 en X11 y Wayland. Las dos plataformas ofrecen actualizaciones opcionales. En Linux el paquete de Ubuntu pide autorización del sistema y el portátil se actualiza en una carpeta propia. La instalación de servicios locales sigue siendo específica de Windows.
 

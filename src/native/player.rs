@@ -4,6 +4,7 @@ use eframe::{
     glow::{self, HasContext},
 };
 use std::{
+    collections::VecDeque,
     ffi::{CStr, CString, c_char, c_int, c_void},
     path::Path,
     ptr,
@@ -49,6 +50,7 @@ struct Api {
     get: unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char,
     free: unsafe extern "C" fn(*mut c_void),
     command: unsafe extern "C" fn(Handle, *const *const c_char) -> c_int,
+    command_async: unsafe extern "C" fn(Handle, u64, *const *const c_char) -> c_int,
     wait: unsafe extern "C" fn(Handle, f64) -> *const Event,
     destroy: unsafe extern "C" fn(Handle),
     render_create: unsafe extern "C" fn(*mut Handle, Handle, *mut Param) -> c_int,
@@ -88,6 +90,7 @@ impl Api {
                 get: symbol!("mpv_get_property_string"),
                 free: symbol!("mpv_free"),
                 command: symbol!("mpv_command"),
+                command_async: symbol!("mpv_command_async"),
                 wait: symbol!("mpv_wait_event"),
                 destroy: symbol!("mpv_terminate_destroy"),
                 render_create: symbol!("mpv_render_context_create"),
@@ -118,6 +121,11 @@ pub struct Player {
     pub loaded: bool,
     pub error: Option<String>,
     pub ended: bool,
+    /// Set when an external subtitle finishes loading, so an open menu refreshes.
+    pub subtitles_changed: bool,
+    pending_subtitles: VecDeque<(String, String, String)>,
+    /// Identifies the current video in asynchronous replies.
+    generation: u64,
 }
 
 // libmpv's client API is thread-safe. A Mutex protects access; GL operations are called only by eframe's render thread.
@@ -150,6 +158,9 @@ impl Player {
             loaded: false,
             error: None,
             ended: false,
+            subtitles_changed: false,
+            pending_subtitles: VecDeque::new(),
+            generation: 0,
         };
         for (key, value) in [
             ("vo", "libmpv"),
@@ -167,6 +178,8 @@ impl Player {
             ("demuxer-max-back-bytes", "33554432"),
             ("cache", "yes"),
             ("network-timeout", "20"),
+            // Megalodon pairs subtitle files itself, for local and remote videos.
+            ("sub-auto", "no"),
         ] {
             let key = CString::new(key).unwrap();
             let value = CString::new(value).unwrap();
@@ -368,10 +381,38 @@ impl Player {
         }
         Ok(())
     }
+    /// Queues subtitle files. They load one by one in the background because
+    /// each one is a network request when the library is remote.
+    pub fn add_subtitles(&mut self, subtitles: &[(String, String, String)]) {
+        self.pending_subtitles = subtitles.iter().cloned().collect();
+        self.next_subtitle();
+    }
+    fn next_subtitle(&mut self) {
+        while let Some((url, title, language)) = self.pending_subtitles.pop_front() {
+            let Ok(strings) = ["sub-add", &url, "auto", &title, &language]
+                .into_iter()
+                .map(CString::new)
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                continue;
+            };
+            let mut pointers = strings.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+            pointers.push(ptr::null());
+            if !self.handle.is_null()
+                && unsafe {
+                    (self.api.command_async)(self.handle, self.generation, pointers.as_ptr())
+                } >= 0
+            {
+                break;
+            }
+        }
+    }
     pub fn load(&mut self, playback: &super::data::Playback, volume: f64) -> Result<(), String> {
         self.loaded = false;
         self.ended = false;
         self.error = None;
+        self.pending_subtitles.clear();
+        self.generation += 1;
         self.set("http-header-fields", &playback.headers)?;
         self.set("start", &playback.start.to_string())?;
         self.set("pause", "no")?;
@@ -387,6 +428,11 @@ impl Player {
             let event = unsafe { &*(self.api.wait)(self.handle, 0.0) };
             match event.id {
                 0 => break,
+                // Reply to an asynchronous command; a damaged file does not stop the rest.
+                5 if event.userdata == self.generation => {
+                    self.subtitles_changed = true;
+                    self.next_subtitle();
+                }
                 8 => {
                     self.loaded = true;
                     just_loaded = true;
@@ -573,5 +619,134 @@ mod frame_tests {
             trimmed.height()
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod subtitle_tests {
+    use super::*;
+    use crate::{data, drive, jellyfin::Item, subtitles};
+    use std::time::{Duration, Instant};
+
+    /// Same engine and queue as the application, without a window or audio.
+    fn headless() -> Player {
+        let api = Api::load().unwrap();
+        let handle = unsafe { (api.create)() };
+        for (key, value) in [
+            (c"config", c"no"),
+            (c"vo", c"null"),
+            (c"ao", c"null"),
+            (c"idle", c"yes"),
+            (c"keep-open", c"yes"),
+            (c"sub-auto", c"no"),
+        ] {
+            unsafe { (api.option)(handle, key.as_ptr(), value.as_ptr()) };
+        }
+        assert!(unsafe { (api.initialize)(handle) } >= 0);
+        Player {
+            api,
+            handle,
+            render: ptr::null_mut(),
+            repaint: Box::default(),
+            loaded: false,
+            error: None,
+            ended: false,
+            subtitles_changed: false,
+            pending_subtitles: VecDeque::new(),
+            generation: 0,
+        }
+    }
+    fn wait(player: &mut Player, what: &str, mut done: impl FnMut(&mut Player) -> bool) {
+        let started = Instant::now();
+        while !done(player) {
+            assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    #[ignore = "integration: requires rclone and libmpv"]
+    fn remote_sidecar_subtitles_load_through_the_authenticated_stream() {
+        #[cfg(windows)]
+        let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join(".tools/rclone/rclone.exe");
+        #[cfg(target_os = "linux")]
+        let exe = drive::executable().expect("rclone");
+        let root = std::env::temp_dir().join(format!("megalodon-subs-{}", std::process::id()));
+        let media = root.join("library");
+        std::fs::create_dir_all(media.join("Subs")).unwrap();
+        let line = "1\n00:00:00,000 --> 00:01:00,000\nAcción, mañana\n";
+        let latin: Vec<u8> = line.chars().map(|c| c as u32 as u8).collect();
+        std::fs::write(media.join("Peli #1.mkv"), []).unwrap();
+        std::fs::write(media.join("Peli #1.a.fr.srt"), [0u8, 1, 2]).unwrap();
+        std::fs::write(media.join("Peli #1.es.srt"), line).unwrap();
+        std::fs::write(media.join("Peli #1.es-419.srt"), latin).unwrap();
+        std::fs::write(
+            media.join("Peli #1.en.vtt"),
+            "WEBVTT\n\n00:00.000 --> 01:00.000\nHello\n",
+        )
+        .unwrap();
+        std::fs::write(
+            media.join("Subs/Peli #1.ja.ass"),
+            "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,20\n\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:01:00.00,Default,Konnichiwa\n",
+        )
+        .unwrap();
+        let config = root.join("test.conf");
+        std::fs::write(
+            &config,
+            format!("[fixture]\ntype = alias\nremote = {}\n", media.display()),
+        )
+        .unwrap();
+        let stream = drive::Stream::start(&exe, &config, "fixture:").unwrap();
+        let local = subtitles::beside(&media.join("Peli #1.mkv"));
+        assert_eq!(local.len(), 5);
+        let remote: Vec<_> = local
+            .iter()
+            .map(|(path, title, language)| {
+                let relative = Path::new(path).strip_prefix(&media).unwrap();
+                let url = stream.url(&relative.to_string_lossy()).unwrap();
+                (url, title.clone(), language.clone())
+            })
+            .collect();
+
+        for (files, headers) in [(&remote, stream.header.clone()), (&local, String::new())] {
+            let mut player = headless();
+            let playback = data::Playback {
+                item: Item::default(),
+                url: "av://lavfi:testsrc=duration=30".into(),
+                headers,
+                source_id: String::new(),
+                session_id: String::new(),
+                start: 0.0,
+                subtitles: files.clone(),
+            };
+            player.load(&playback, 0.0).unwrap();
+            wait(&mut player, "video", |p| p.poll());
+            player.add_subtitles(&playback.subtitles);
+            wait(&mut player, "subtitles", |p| {
+                p.poll();
+                p.tracks("sub").len() == 4
+            });
+            let tracks = player.tracks("sub");
+            let mut names: Vec<_> = tracks.iter().map(|t| t.title.as_str()).collect();
+            names.sort();
+            assert_eq!(
+                names,
+                ["Español", "Español de Latinoamérica", "Inglés", "Japonés"]
+            );
+            for track in &tracks {
+                let expected = match track.language.as_str() {
+                    "es" => "Acción, mañana",
+                    "en" => "Hello",
+                    _ => "Konnichiwa",
+                };
+                player.set("sid", &track.id).unwrap();
+                wait(&mut player, &track.title, |p| {
+                    p.poll();
+                    p.get("sub-text").as_deref() == Some(expected)
+                });
+            }
+        }
+        drop(stream);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

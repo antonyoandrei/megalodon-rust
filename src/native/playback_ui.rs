@@ -106,14 +106,15 @@ impl Megalodon {
         let just_loaded = player.lock().unwrap().poll();
         if just_loaded {
             if let Some(playback) = &self.playback {
-                for (url, title, lang) in &playback.subtitles {
-                    let _ = player
-                        .lock()
-                        .unwrap()
-                        .command(&["sub-add", url, "auto", title, lang]);
-                }
+                player.lock().unwrap().add_subtitles(&playback.subtitles);
             }
             self.sync_progress("");
+        }
+        {
+            let mut p = player.lock().unwrap();
+            if std::mem::take(&mut p.subtitles_changed) && self.playback_menu_open {
+                self.playback_tracks[1] = p.tracks("sub");
+            }
         }
         let mouse = ctx.input(|i| i.pointer.hover_pos());
         if mouse != self.last_mouse || ctx.input(|i| !i.events.is_empty()) {
@@ -808,6 +809,24 @@ fn track_description(track: &player::Track) -> (String, String, bool) {
         "cat" | "ca" => "Catalán",
         "kor" | "ko" => "Coreano",
         "zho" | "chi" | "zh" => "Chino",
+        "glg" | "gl" => "Gallego",
+        "eus" | "baq" | "eu" => "Euskera",
+        "ron" | "rum" | "ro" => "Rumano",
+        "rus" | "ru" => "Ruso",
+        "ukr" | "uk" => "Ucraniano",
+        "pol" | "pl" => "Polaco",
+        "nld" | "dut" | "nl" => "Neerlandés",
+        "swe" | "sv" => "Sueco",
+        "dan" | "da" => "Danés",
+        "nor" | "nob" | "no" => "Noruego",
+        "fin" | "fi" => "Finés",
+        "ces" | "cze" | "cs" => "Checo",
+        "hun" | "hu" => "Húngaro",
+        "ell" | "gre" | "el" => "Griego",
+        "tur" | "tr" => "Turco",
+        "ara" | "ar" => "Árabe",
+        "heb" | "he" => "Hebreo",
+        "hin" | "hi" => "Hindi",
         "und" | "" => "",
         _ => &track.language,
     };
@@ -818,7 +837,7 @@ fn track_description(track: &player::Track) -> (String, String, bool) {
         track.title.clone()
     };
     let mut detail = Vec::new();
-    if !language.is_empty() && !title.eq_ignore_ascii_case(language) {
+    if !language.is_empty() && !title.starts_with(language) {
         detail.push(language.to_owned());
     }
     if !track.codec.is_empty() {

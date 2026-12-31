@@ -77,6 +77,7 @@ Para completar una ficha puedes elegir el cartel, el fondo o el logotipo desde e
 - **Inicio y búsqueda.** El destacado rota entre títulos de la biblioteca. Pulsa `Ctrl+F` para buscar en la conexión activa.
 - **Seguir viendo.** La tarjeta muestra el fondo de la película o serie. Al pasar el ratón o enfocarla con el teclado aparece un fotograma del vídeo si está disponible. Conserva a la vista el episodio y el progreso. También encontrarás esta fila en **Favoritos**.
 - **Reproducción.** Pulsa `Espacio` para pausar o continuar. Los saltos de diez segundos se acumulan. En **Audio y subtítulos** puedes cambiar de pista y ajustar el volumen.
+- **Subtítulos externos.** Megalodon ofrece los archivos SRT, ASS, SSA, VTT, SUB, SUP y SMI que estén junto al vídeo o en una carpeta `Subs`, tanto en Drive y WebDAV como en carpetas locales. Usa el nombre del vídeo y añade el idioma: `Película (2026).es.srt`, `Película (2026).en.forced.srt`. En los episodios basta con que coincida el número (`S01E02`). Las parejas IDX y SUB solo funcionan en carpetas locales.
 - **Perfiles.** Pulsa el avatar y después **+** para crear otro perfil sin contraseña. Para cambiar el tema de ese perfil abre **Ajustes → Apariencia** y compara Cine, Abisal, Marea, Ámbar, Nebulosa y Negro puro.
 - **Televisión.** Con Jellyfin hay opciones para Chromecast y DLNA. AirPlay utiliza un enlace temporal que se abre en Safari. El envío desde Drive, WebDAV o carpetas está pendiente. Consulta la [compatibilidad y los límites de transmisión](docs/CASTING.md).
 

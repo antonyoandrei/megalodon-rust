@@ -2,6 +2,7 @@ use super::{
     data, drive,
     jellyfin::{Catalog, Item, User},
     sources::{self, Kind, Source},
+    subtitles,
 };
 use std::{
     collections::HashMap,
@@ -17,6 +18,8 @@ pub struct Files {
     pub source: Source,
     pub items: Vec<Item>,
     pub media: HashMap<String, String>,
+    /// Subtitle files next to each video: location, title and language.
+    pub subtitles: HashMap<String, Vec<(String, String, String)>>,
     pub pictures: HashMap<(String, String), String>,
     pub art_revision: String,
     pub stream: Option<Arc<drive::Stream>>,
@@ -326,6 +329,7 @@ impl Files {
             source,
             items: vec![],
             media: HashMap::new(),
+            subtitles: HashMap::new(),
             pictures: HashMap::new(),
             art_revision,
             stream,
@@ -371,6 +375,7 @@ impl Files {
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
         let nfo_root = root.as_deref().unwrap_or(&metadata);
+        let mut sidecars = subtitles::collect(available.iter().map(String::as_str));
         for entry in entries.iter().filter(|e| {
             is_video(Path::new(&e.path)) && !e.path.to_lowercase().starts_with(&art_prefix)
         }) {
@@ -511,6 +516,21 @@ impl Files {
             } else {
                 files.stream.as_ref().unwrap().url(relative)?
             };
+            if let Some(found) = sidecars.remove(&relative.replace('\\', "/")) {
+                let mut list = Vec::with_capacity(found.len());
+                for subtitle in found {
+                    // mpv opens the second half of a VobSub pair without our header.
+                    if root.is_none() && subtitle.path.to_lowercase().ends_with(".idx") {
+                        continue;
+                    }
+                    let location = match &root {
+                        Some(root) => root.join(&subtitle.path).to_string_lossy().into_owned(),
+                        None => files.stream.as_ref().unwrap().url(&subtitle.path)?,
+                    };
+                    list.push((location, subtitle.title, subtitle.language));
+                }
+                files.subtitles.insert(id.clone(), list);
+            }
             files.media.insert(id, location);
             files.items.push(item);
         }
@@ -820,6 +840,7 @@ impl Files {
             .get(&item.id)
             .ok_or("Este título no contiene un vídeo disponible.")?
             .clone();
+        let subtitles = self.subtitles.get(&item.id).cloned().unwrap_or_default();
         Ok(data::Playback {
             item,
             url,
@@ -830,7 +851,7 @@ impl Files {
             source_id: String::new(),
             session_id: String::new(),
             start,
-            subtitles: vec![],
+            subtitles,
         })
     }
 }
@@ -1023,7 +1044,7 @@ fn read_nfo(path: &Path, item: &mut Item) {
         .filter_map(|n| n.text().map(str::to_owned))
         .collect();
 }
-fn episode_numbers(name: &str) -> Option<(u32, u32)> {
+pub fn episode_numbers(name: &str) -> Option<(u32, u32)> {
     let bytes = name.as_bytes();
     for i in 0..bytes.len() {
         if !matches!(bytes[i], b'S' | b's') {

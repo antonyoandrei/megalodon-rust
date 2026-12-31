@@ -29,6 +29,7 @@ mod profile_ui;
 mod services;
 mod sources;
 mod sources_ui;
+mod subtitles;
 mod ui;
 mod updates;
 mod updates_ui;
@@ -755,7 +756,7 @@ impl Megalodon {
             source_id: String::new(),
             session_id: String::new(),
             start: 0.0,
-            subtitles: vec![],
+            subtitles: subtitles::beside(&path),
         };
         self.start_playback(playback);
     }
