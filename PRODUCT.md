@@ -1,6 +1,10 @@
 # Megalodon
 
-## Revisión vigente 0.4.2
+## Revisión vigente 0.4.3
+
+Los vídeos numerados sin `S01E01` se reconocen como episodios solo dentro de una carpeta de `Series`. Fuera de ella un número puede ser parte del título de una película.
+
+## Revisión 0.4.2
 
 Megalodon ofrece los subtítulos guardados junto al vídeo en Drive, WebDAV y carpetas locales. Cargan en segundo plano y no se activan solos. Si un archivo puede pertenecer a varios vídeos, no se ofrece.
 

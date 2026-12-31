@@ -13,6 +13,7 @@ use std::{
     },
     time::Instant,
 };
+use unicode_normalization::UnicodeNormalization;
 
 pub struct Files {
     pub source: Source,
@@ -387,7 +388,13 @@ impl Files {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let parent = path.parent().unwrap_or(Path::new(""));
             let mut episode = episode_numbers(&stem);
-            let name = stem.replace(['.', '_'], " ");
+            let mut name = stem.replace(['.', '_'], " ");
+            if episode.is_none()
+                && let Some((season, number, title)) = numbered_episode(path)
+            {
+                episode = Some((season, number));
+                name = title;
+            }
             let id = format!(
                 "file-{}",
                 sources::stable_id(&format!("{}|{}", files.source.id, relative))
@@ -1068,6 +1075,130 @@ pub fn episode_numbers(name: &str) -> Option<(u32, u32)> {
     None
 }
 
+/// Reads "Name - 01 - Title", "01. Title", "Episodio 1" or "1x01" for videos in
+/// a title folder inside Series. Elsewhere a bare number may belong to a film.
+fn numbered_episode(path: &Path) -> Option<(u32, u32, String)> {
+    let folders: Vec<String> = path
+        .parent()?
+        .iter()
+        .map(|f| f.to_string_lossy().nfc().collect::<String>())
+        .collect();
+    let library = folders.iter().position(|f| {
+        matches!(
+            f.to_lowercase().as_str(),
+            "series" | "tv" | "tv shows" | "shows" | "series de tv"
+        )
+    })?;
+    let inside = &folders[library + 1..];
+    let mut show = inside.first()?.to_lowercase();
+    if let Some((title, _)) = show.split_once(" (") {
+        show = title.to_owned();
+    }
+    let mut season = 1;
+    for folder in &inside[1..] {
+        let folder = folder.to_lowercase();
+        // Films, extras and other subfolders do not follow episode order.
+        season = if matches!(folder.as_str(), "specials" | "especiales") {
+            0
+        } else {
+            ["season", "temporada", "s"]
+                .iter()
+                .find_map(|w| folder.strip_prefix(w)?.trim().parse().ok())?
+        };
+    }
+    let stem = path
+        .file_stem()?
+        .to_string_lossy()
+        .nfc()
+        .collect::<String>();
+    let name = stem.replace(['.', '_'], " ");
+    let separators = [' ', '-', '–', ':'];
+    // The folder name comes first in most files. Compare whole characters so
+    // that accents and case never cut the text in the middle of one.
+    let mut rest = name.trim();
+    let mut named = false;
+    let length = show.chars().count();
+    if rest.chars().take(length).collect::<String>().to_lowercase() == show {
+        let after = rest
+            .char_indices()
+            .nth(length)
+            .map_or("", |(index, _)| &rest[index..]);
+        if after.starts_with(separators) {
+            rest = after.trim_start_matches(separators);
+            named = true;
+        }
+    }
+    if let Some(found) = leading_episode(rest, season) {
+        return Some(found);
+    }
+    // "[Group] Another name - 01": the number must fill its own section.
+    if named {
+        return None;
+    }
+    rest.match_indices(" - ").find_map(|(index, separator)| {
+        let section = &rest[index + separator.len()..];
+        let end = section.find(" - ").unwrap_or(section.len());
+        let value = section[..end].split(['[', '(']).next()?.trim();
+        value
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| leading_episode(section, season))?
+    })
+}
+fn leading_episode(text: &str, season: u32) -> Option<(u32, u32, String)> {
+    let lower = text.to_lowercase();
+    let word = [
+        "episodio",
+        "episode",
+        "capítulo",
+        "capitulo",
+        "cap",
+        "ep",
+        "e",
+    ]
+    .iter()
+    .find(|w| {
+        lower
+            .strip_prefix(**w)
+            .is_some_and(|r| r.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+    });
+    // These words keep their length in lowercase, so the offset is valid.
+    let text = text.get(word.map_or(0, |w| w.len())..)?.trim_start();
+    let digits = |t: &str| t.bytes().take_while(u8::is_ascii_digit).count();
+    let count = digits(text);
+    if !(1..=4).contains(&count) {
+        return None;
+    }
+    let mut number: u32 = text[..count].parse().ok()?;
+    let mut season = season;
+    let mut rest = &text[count..];
+    if let Some(after) = rest.strip_prefix(['x', 'X'])
+        && (1..=4).contains(&digits(after))
+    {
+        season = number;
+        number = after[..digits(after)].parse().ok()?;
+        rest = &after[digits(after)..];
+    } else if (1900..=2100).contains(&number) {
+        return None;
+    }
+    if rest.starts_with(char::is_alphanumeric) {
+        return None;
+    }
+    let title = rest
+        .split(['[', '('])
+        .next()?
+        .trim_matches([' ', '-', '–', ':']);
+    Some((
+        season,
+        number,
+        if title.is_empty() {
+            format!("Episodio {number}")
+        } else {
+            title.to_owned()
+        },
+    ))
+}
+
 // Only explicit filename metadata is removed; meaningful title words remain untouched.
 fn tidy_title(item: &mut Item) {
     if let Some((title, suffix)) = item.name.rsplit_once(" (")
@@ -1261,6 +1392,71 @@ mod tests {
         assert_eq!(episode_numbers("Especial.s00e02"), Some((0, 2)));
         assert!(is_video(Path::new("movie.MKV")));
         assert!(!is_video(Path::new("poster.png")));
+    }
+    #[test]
+    fn plain_numbers_are_episodes_only_inside_a_series_folder() {
+        let read = |path: &str| numbered_episode(Path::new(path));
+        let found = |s, n, t: &str| Some((s, n, t.to_owned()));
+        assert_eq!(
+            read("Series/Poke\u{301}mon Origins/Pokémon Origins - 01 - Red.mp4"),
+            found(1, 1, "Red")
+        );
+        assert_eq!(
+            read("Series/Show (2012)/Temporada 2/Show - 2x03 - Title.mkv"),
+            found(2, 3, "Title")
+        );
+        assert_eq!(
+            read("TV/Show/Season 03/04. Title.mkv"),
+            found(3, 4, "Title")
+        );
+        assert_eq!(
+            read("Series/Show/Capítulo 5.mkv"),
+            found(1, 5, "Episodio 5")
+        );
+        assert_eq!(
+            read("Series/Show/[Grupo] Otro nombre - 06 [1080p].mkv"),
+            found(1, 6, "Episodio 6")
+        );
+        assert_eq!(
+            read("Series/One Piece/One Piece - 1100.mkv"),
+            found(1, 1100, "Episodio 1100")
+        );
+        for path in [
+            "Películas/Pokémon/Pokémon - 01 - Red.mp4",
+            "Series/01 - Suelto.mkv",
+            "Series/Show/Películas/Show - 01.mkv",
+            "Series/Show/Show 1080p.mkv",
+            "Series/Show/Show - 2012.mkv",
+            "Series/Show/Otra - 2 guerreros.mkv",
+            "Series/Show/Tráiler.mkv",
+        ] {
+            assert_eq!(read(path), None, "{path}");
+        }
+    }
+    #[test]
+    fn numbered_files_form_one_series_with_ordered_episodes() {
+        let root =
+            std::env::temp_dir().join(format!("megalodon-numbered-test-{}", std::process::id()));
+        let show = root.join("Series/Pokémon Origins");
+        std::fs::create_dir_all(&show).unwrap();
+        for name in ["02 - Cubone", "01 - Red"] {
+            std::fs::write(show.join(format!("Pokémon Origins - {name}.mp4")), []).unwrap();
+        }
+        let library = Files::load(
+            sources::folder(&root, "Test").unwrap(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        assert!(library.items.iter().all(|i| i.kind != "Movie"));
+        let series = library.items.iter().find(|i| i.kind == "Series").unwrap();
+        assert_eq!(series.name, "Pokémon Origins");
+        let episodes = library.episodes(&series.id);
+        let names: Vec<_> = episodes
+            .iter()
+            .map(|e| (e.index_number, e.name.as_str()))
+            .collect();
+        assert_eq!(names, [(Some(1), "Red"), (Some(2), "Cubone")]);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[cfg(target_os = "linux")]
     #[test]
