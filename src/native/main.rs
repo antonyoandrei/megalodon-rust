@@ -135,7 +135,8 @@ struct Megalodon {
     series_origin: Option<String>,
     episodes: Vec<Item>,
     season: u32,
-    episode_page: usize,
+    /// Episode of the current season the shelf must open at.
+    episode_jump: Option<usize>,
     images: HashMap<String, ImageSlot>,
     image_slots: Arc<tokio::sync::Semaphore>,
     image_decodes: Arc<tokio::sync::Semaphore>,
@@ -415,7 +416,7 @@ impl Megalodon {
             series_origin: None,
             episodes: vec![],
             season: 1,
-            episode_page: 0,
+            episode_jump: None,
             images: HashMap::new(),
             image_slots: Arc::new(tokio::sync::Semaphore::new(6)),
             image_decodes: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -621,12 +622,18 @@ impl Megalodon {
             ctx.request_repaint();
         });
     }
-    fn focus_origin_episode(&mut self) {
-        if let Some(id) = self.series_origin.take()
-            && let Some((season, page)) = ui::episode_location(&self.episodes, &id)
+    /// Opens a series where the person is: the episode they came from, else the
+    /// one they continue with.
+    fn focus_current_episode(&mut self) {
+        let current = self
+            .series_origin
+            .take()
+            .or_else(|| self.next_episode_for_series().map(|(e, _)| e.id));
+        if let Some(id) = current
+            && let Some((season, index)) = ui::episode_location(&self.episodes, &id)
         {
             self.season = season;
-            self.episode_page = page;
+            self.episode_jump = Some(index);
         }
     }
 
@@ -638,7 +645,7 @@ impl Megalodon {
             .map(|item| item.id.clone());
         if self.files.is_some() {
             self.open_file_detail(id);
-            self.focus_origin_episode();
+            self.focus_current_episode();
             return;
         }
         let (Some(library), Some(catalog)) = (self.library.clone(), self.catalog.clone()) else {
@@ -654,7 +661,7 @@ impl Megalodon {
         self.detail = catalog.items.iter().find(|i| i.id == id).cloned();
         self.episodes.clear();
         self.requested_detail = id.into();
-        self.episode_page = 0;
+        self.episode_jump = Some(0);
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let id = id.to_owned();
@@ -1158,7 +1165,7 @@ impl Megalodon {
                                 .unwrap_or(0);
                             self.detail = Some(item);
                             self.episodes = episodes;
-                            self.focus_origin_episode();
+                            self.focus_current_episode();
                         }
                         Err(e) => self.error = Some(e),
                     }
@@ -1182,6 +1189,9 @@ impl Megalodon {
                                     .is_some_and(|id| key == format!("avatar:{id}"))
                                 {
                                     self.profile = slot.texture.clone();
+                                }
+                                if let Some(id) = key.strip_prefix("avatar:") {
+                                    self.keep_avatar_copy(id);
                                 }
                             }
                             Err(_) => slot.failed = true,

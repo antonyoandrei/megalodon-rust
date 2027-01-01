@@ -40,28 +40,35 @@ impl Megalodon {
         });
     }
     fn connect_receiver(&mut self, ctx: &Context, device: Option<casting::Device>) {
-        let (Some(library), Some(playback), Some(catalog), Some(player)) = (
-            self.library.clone(),
-            self.playback.clone(),
-            self.catalog.clone(),
-            self.player.clone(),
-        ) else {
+        let (Some(mut playback), Some(player)) = (self.playback.clone(), self.player.clone())
+        else {
             return;
+        };
+        let origin = match (&self.library, &self.catalog) {
+            (Some(library), Some(catalog)) if !playback.source_id.is_empty() => {
+                casting::Origin::Jellyfin(library.clone(), catalog.user.id.clone())
+            }
+            _ => casting::Origin::File,
         };
         self.casting.request = self.casting.request.wrapping_add(1);
         let request = self.casting.request;
         self.casting.searching = false;
         self.casting.connecting = true;
         self.casting.error = None;
-        let position = player.lock().unwrap().number("time-pos");
-        let user = catalog.user.id.clone();
+        let (position, duration) = {
+            let player = player.lock().unwrap();
+            (player.number("time-pos"), player.number("duration"))
+        };
+        if playback.item.run_time_ticks.is_none_or(|t| t == 0) && duration > 0.0 {
+            playback.item.run_time_ticks = Some((duration * 10_000_000.0) as u64);
+        }
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         self.rt.spawn(async move {
             let message = if let Some(device) = device {
                 Message::Remote(
                     request,
-                    casting::start(library, playback, user, device, position)
+                    casting::start(origin, playback, device, position)
                         .await
                         .map(Box::new),
                 )
@@ -73,9 +80,7 @@ impl Megalodon {
                     })
                 });
                 let result = match local {
-                    Some(ip) => {
-                        casting::Relay::start(library, &playback, &user, ip, None, position).await
-                    }
+                    Some(ip) => casting::Relay::start(origin, &playback, ip, None, position).await,
                     None => Err(
                         "Conecta el equipo a una red local para usar AirPlay desde Safari.".into(),
                     ),
@@ -247,7 +252,7 @@ impl Megalodon {
             playback.item,
             status.position,
             status.duration,
-            status.ended,
+            status.finished,
         );
         let _ = self.save_preferences();
     }

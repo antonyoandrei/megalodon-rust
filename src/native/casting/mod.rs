@@ -1,14 +1,14 @@
 //! LAN receivers are discovered only on request. A relay exposes one temporary media session,
-//! never the Jellyfin credential or a general-purpose proxy.
+//! never a library credential or a general-purpose proxy.
 mod cast;
 mod dlna;
 mod relay;
 
 use super::{data, jellyfin::Library};
-pub use relay::Relay;
+pub use relay::{Origin, Relay, sendable};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
-    sync::{Arc, mpsc},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -27,7 +27,7 @@ impl Device {
     pub fn protocol(&self) -> &'static str {
         match self.kind {
             Kind::Cast(_) => "Chromecast",
-            Kind::Dlna { .. } => "TV · DLNA",
+            Kind::Dlna { .. } => "Reproductor de la TV (DLNA)",
         }
     }
     pub fn key(&self) -> String {
@@ -62,7 +62,8 @@ pub async fn discover() -> Result<Vec<Device>, String> {
     }
     let mut devices = cast.unwrap_or_default();
     devices.extend(dlna.unwrap_or_default());
-    devices.sort_by_key(|d| d.name.to_lowercase());
+    // A TV's own player opens more formats than its Chromecast: offer it first.
+    devices.sort_by_key(|d| (d.name.to_lowercase(), matches!(d.kind, Kind::Cast(_))));
     devices.dedup_by_key(|d| d.key());
     Ok(devices)
 }
@@ -109,7 +110,10 @@ pub struct Status {
     pub position: f64,
     pub duration: f64,
     pub paused: bool,
+    /// The receiver has nothing left to play.
     pub ended: bool,
+    /// It says the video reached its end, rather than being stopped.
+    pub finished: bool,
 }
 pub enum Event {
     Connected,
@@ -153,14 +157,13 @@ impl Drop for Remote {
 }
 
 pub async fn start(
-    library: Arc<Library>,
+    origin: Origin,
     playback: data::Playback,
-    user: String,
     device: Device,
     start: f64,
 ) -> Result<Remote, String> {
     let local = local_address(device.ip)?;
-    let relay = Relay::start(library, &playback, &user, local, Some(device.ip), start).await?;
+    let relay = Relay::start(origin, &playback, local, Some(device.ip), start).await?;
     let (commands, rx) = mpsc::channel();
     let (tx, events) = mpsc::channel();
     let address = SocketAddr::from((

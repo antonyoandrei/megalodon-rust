@@ -25,6 +25,7 @@ pub struct Connection {
     media_session: i64,
     url: String,
     duration: f64,
+    last: f64,
 }
 fn frame(namespace: &str, destination: &str, payload: &Value) -> Result<Vec<u8>, String> {
     let mut message = CastMessage::new();
@@ -74,13 +75,13 @@ impl Connection {
         let socket = TcpStream::connect_timeout(&address, Duration::from_secs(4))
             .map_err(|_| "No se pudo conectar con Chromecast.")?;
         socket
-            .set_read_timeout(Some(Duration::from_secs(4)))
+            .set_read_timeout(Some(Duration::from_secs(12)))
             .map_err(|_| "No se pudo preparar la conexión.")?;
         socket
             .set_write_timeout(Some(Duration::from_secs(4)))
             .map_err(|_| "No se pudo preparar la conexión.")?;
         // Cast receivers use self-signed device certificates, not public Web PKI.
-        // This connector is scoped to the selected LAN IP; no Jellyfin token crosses it.
+        // This connector is scoped to the selected LAN IP; no library credential crosses it.
         let tls = TlsConnector::builder()
             .danger_accept_invalid_certs(true)
             .danger_accept_invalid_hostnames(true)
@@ -96,6 +97,7 @@ impl Connection {
             media_session: 0,
             url: url.into(),
             duration,
+            last: start,
         };
         connection.send(
             CONNECTION,
@@ -146,7 +148,9 @@ impl Connection {
         self.request = self.request.wrapping_add(1);
         body["requestId"] = json!(self.request);
         self.send(namespace, destination, &body)?;
-        let deadline = Instant::now() + Duration::from_secs(12);
+        // Opening a large film from the cloud takes longer than any control.
+        let loading = body["type"] == "LOAD";
+        let deadline = Instant::now() + Duration::from_secs(if loading { 40 } else { 12 });
         while Instant::now() < deadline {
             let message = packet(&mut self.stream)?;
             if message.payload_type() != PayloadType::STRING {
@@ -171,7 +175,12 @@ impl Connection {
                             | "INVALID_PLAYER_STATE"
                     )
                 ) {
-                    return Err("Chromecast rechazó el vídeo o el control solicitado.".into());
+                    return Err(if loading {
+                        "Este Chromecast no admite el formato del vídeo. Prueba con «Reproductor de la TV», si aparece en la lista."
+                    } else {
+                        "Chromecast rechazó el control solicitado."
+                    }
+                    .into());
                 }
                 return Ok(body);
             }
@@ -202,11 +211,17 @@ impl Connection {
         if state == "IDLE" && entry["idleReason"] == "ERROR" {
             return Err("Chromecast no pudo reproducir este formato.".into());
         }
+        let ended = state == "IDLE";
+        // An idle receiver reports 0: keep where the video really was.
+        if !ended {
+            self.last = entry["currentTime"].as_f64().unwrap_or(self.last);
+        }
         Ok(Status {
-            position: entry["currentTime"].as_f64().unwrap_or(0.0),
+            position: self.last,
             duration: entry["media"]["duration"].as_f64().unwrap_or(self.duration),
             paused: state == "PAUSED",
-            ended: state == "IDLE",
+            ended,
+            finished: ended && entry["idleReason"] == "FINISHED",
         })
     }
     pub fn command(&mut self, command: Command) -> Result<(), String> {

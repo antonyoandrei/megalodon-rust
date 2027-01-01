@@ -222,6 +222,7 @@ pub enum Icon {
     ForwardTen,
     Next,
     Picture,
+    Pencil,
     Subtitles,
     Cast,
     Heart,
@@ -512,6 +513,17 @@ pub fn icon(p: &Painter, rect: Rect, kind: Icon, color: Color32) {
             line(&[(-6.0, 5.0), (-2.0, 0.5), (1.0, 3.5), (3.5, 1.0), (6.0, 4.0)]);
             p.circle_filled(pt(3.0, -3.5), 1.4 * s, color);
         }
+        Icon::Pencil => {
+            line(&[
+                (-7.0, 7.0),
+                (-6.0, 3.0),
+                (4.0, -7.0),
+                (7.0, -4.0),
+                (-3.0, 6.0),
+                (-7.0, 7.0),
+            ]);
+            line(&[(1.5, -4.5), (4.5, -1.5)]);
+        }
         Icon::Subtitles => {
             p.rect_stroke(
                 Rect::from_min_max(pt(-10.0, -7.0), pt(10.0, 7.0)),
@@ -779,6 +791,20 @@ pub fn picker(
     width: f32,
     options: &[(String, bool)],
 ) -> Option<usize> {
+    let options: Vec<_> = options
+        .iter()
+        .map(|(label, on)| (label.clone(), String::new(), *on))
+        .collect();
+    picker_detailed(ui, id, label, width, &options)
+}
+/// A picker whose options carry a second line.
+pub fn picker_detailed(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    width: f32,
+    options: &[(String, String, bool)],
+) -> Option<usize> {
     let mut selected = None;
     ui.push_id(id, |ui| {
         let (r, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
@@ -808,7 +834,7 @@ pub fn picker(
             .frame(menu_frame())
             .show(|ui| {
                 ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    if let Some(index) = menu_choices(ui, id, options) {
+                    if let Some(index) = menu_options(ui, id, options) {
                         selected = Some(index);
                         response.request_focus();
                         ui.close();

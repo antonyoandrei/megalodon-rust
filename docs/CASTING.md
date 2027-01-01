@@ -12,9 +12,13 @@ AirPlay no es un emisor AirPlay 2 nativo para Windows. El cliente anterior tambi
 
 ## Vídeo y sesión
 
+Drive, WebDAV y las carpetas envían el archivo original, sin convertirlo. El relay lo sirve por rangos de bytes para permitir saltos. Que se vea depende del receptor: el reproductor propio de una TV suele abrir MKV, H.264 y HEVC; Chromecast admite menos formatos, sobre todo de audio (DTS y TrueHD). El enlace de Safari solo acepta MP4 y MOV. Los subtítulos en archivos aparte no se envían todavía.
+
+La app espera a que la TV empiece a reproducir antes de saltar a la posición guardada. Si alguien para el vídeo con el mando, se guarda el último punto conocido y no se marca como visto.
+
 Jellyfin negocia MP4/H.264/AAC para reproducción directa o HLS/H.264/AAC para transcodificar. Esto requiere que la cuenta y el servidor permitan la conversión cuando el archivo original no sea compatible. Algunos televisores DLNA no admiten HLS o búsquedas en determinados formatos: la aplicación muestra el rechazo del receptor. HDR, pistas externas y todas las combinaciones de códecs todavía no tienen verificación de hardware.
 
-Un relay Rust temporal sirve exclusivamente el título elegido. Los receptores reciben una URL aleatoria de 192 bits, nunca la contraseña, la API key ni el token de Jellyfin. Chromecast/DLNA restringen el relay al IP del receptor elegido. El enlace de Safari permite dispositivos de la misma red mediante el ticket temporal. Se limita el tamaño de mensajes y listas, se respetan peticiones Range y se reescriben los segmentos HLS sin credenciales. No se siguen redirecciones del servidor con autenticación ni se admiten URLs ajenas a ese título.
+Un relay Rust temporal sirve exclusivamente el título elegido. Los receptores reciben una URL aleatoria de 192 bits, nunca la contraseña, la API key, el token de Jellyfin ni la clave local de Drive. Chromecast/DLNA restringen el relay al IP del receptor elegido. El enlace de Safari permite dispositivos de la misma red mediante el ticket temporal. Se limita el tamaño de mensajes y listas, se respetan peticiones Range y se reescriben los segmentos HLS sin credenciales. No se siguen redirecciones del servidor con autenticación ni se admiten URLs ajenas a ese título.
 
 El cierre de la transmisión invalida el enlace y corta las respuestas de vídeo activas. Los controles comprueban el identificador o la URL de la sesión antes de enviar órdenes. Cambiar de perfil o cerrar Megalodon termina la sesión que inició la app. La posición recibida se informa usando la sesión del perfil que la abrió.
 

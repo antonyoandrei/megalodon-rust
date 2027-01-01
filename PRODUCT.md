@@ -1,6 +1,10 @@
 # Megalodon
 
-## Revisión vigente 0.4.3
+## Revisión vigente 0.5.0
+
+La serie se resuelve en una pantalla: escenario y un carrusel de episodios abierto en el que toca. Seguir viendo propone el episodio siguiente en todas las fuentes. Los perfiles se renombran, cambian de avatar y se eliminan desde la app, y todos muestran su foto al abrir. Drive, carpetas y WebDAV se pueden enviar a la tele; falta verificarlo con receptores físicos.
+
+## Revisión 0.4.3
 
 Los vídeos numerados sin `S01E01` se reconocen como episodios solo dentro de una carpeta de `Series`. Fuera de ella un número puede ser parte del título de una película.
 

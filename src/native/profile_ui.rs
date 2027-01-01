@@ -123,41 +123,97 @@ impl Megalodon {
         data::save_json("preferences.json", &self.preferences)
     }
 
-    pub(super) fn load_local_portrait(&mut self, ctx: &Context) {
-        let user = self.local_user();
-        let key = format!("local|{}", user.id);
-        if !self.preferences.avatars.contains_key(&key) {
-            let legacy = self
-                .preferences
-                .avatars
-                .get(&self.profile_key(&user.id))
-                .cloned()
-                .or_else(|| {
-                    self.preferences
-                        .avatars
-                        .iter()
-                        .filter(|(k, _)| k.ends_with(&format!("|{}", user.id)))
-                        .min_by_key(|(k, _)| *k)
-                        .map(|(_, id)| id.clone())
-                });
-            if let Some(id) = legacy {
-                self.preferences.avatars.insert(key.clone(), id);
+    /// Everyone's picture is settled at once, not when each person comes in.
+    fn settle_avatars(&mut self) {
+        let mut changed = false;
+        for id in self
+            .preferences
+            .local_profiles
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            let key = self.identity_key(&id);
+            let chosen = self.preferences.avatars.get(&key).cloned().or_else(|| {
+                // Chosen before profiles belonged to Megalodon.
+                let former = id.strip_prefix("imported-").unwrap_or(&id);
+                let (own, old) = (format!("|{id}"), format!("|{former}"));
+                self.preferences
+                    .avatars
+                    .iter()
+                    .filter(|(k, _)| k.ends_with(&own) || k.ends_with(&old))
+                    .min_by_key(|(k, _)| (!k.ends_with(&own), k.as_str()))
+                    .map(|(_, avatar)| avatar.clone())
+            });
+            let Some(chosen) = chosen else { continue };
+            // A character from the retired built-in set becomes the image with the
+            // same name in the person's avatars folder, once the library is read.
+            let settled = self.resolve_legacy_avatar(&chosen).unwrap_or(chosen);
+            if self.preferences.avatars.get(&key) != Some(&settled) {
+                self.preferences.avatars.insert(key, settled);
+                changed = true;
             }
         }
-        self.profile_id = self.preferences.avatars.get(&key).cloned();
-        // A character from the retired built-in set becomes the image with the
-        // same name in the person's avatars folder, once the library is read.
-        if let Some(legacy) = self.profile_id.clone()
-            && let Some(found) = self.resolve_legacy_avatar(&legacy)
-        {
-            self.preferences.avatars.insert(key, found.clone());
+        if changed {
             let _ = self.save_preferences();
-            self.profile_id = Some(found);
         }
+    }
+
+    pub(super) fn load_local_portrait(&mut self, ctx: &Context) {
+        self.settle_avatars();
+        let key = self.identity_key(&self.preferences.local_profile);
+        self.profile_id = self.preferences.avatars.get(&key).cloned();
         self.profile = self
             .profile_id
             .clone()
             .and_then(|id| self.avatar_texture(ctx, &id));
+    }
+
+    /// Chosen pictures are kept on this computer, so every profile shows its own
+    /// from the first moment, without waiting for the library or a connection.
+    fn avatar_copy(id: &str) -> std::path::PathBuf {
+        data::data_dir()
+            .join("avatars")
+            .join(sources::stable_id(id))
+    }
+    fn avatar_cache(files: &files::Files, id: &str) -> std::path::PathBuf {
+        data::data_dir()
+            .join("image-cache")
+            .join(sources::stable_id(&format!(
+                "avatar|{}|{id}|{}",
+                files.source.id, files.art_revision
+            )))
+    }
+    pub(super) fn keep_avatar_copy(&self, id: &str) {
+        let chosen = self.preferences.local_profiles.keys().any(|p| {
+            self.preferences
+                .avatars
+                .get(&self.identity_key(p))
+                .map(String::as_str)
+                == Some(id)
+        });
+        let Some(files) = self.files.as_ref().filter(|_| chosen) else {
+            return;
+        };
+        let Some(avatar) = self.avatar_options().into_iter().find(|a| a.id == id) else {
+            return;
+        };
+        let source = if avatar.local || files.stream.is_none() {
+            avatar.location.into()
+        } else {
+            Self::avatar_cache(files, id)
+        };
+        let copy = Self::avatar_copy(id);
+        self.rt.spawn_blocking(move || {
+            let size = |path: &std::path::Path| std::fs::metadata(path).map(|m| m.len()).ok();
+            if size(&source).is_none() || size(&source) == size(&copy) {
+                return;
+            }
+            let partial = copy.with_extension("part");
+            let _ = std::fs::create_dir_all(copy.parent().unwrap())
+                .and_then(|_| std::fs::copy(&source, &partial))
+                .and_then(|_| std::fs::rename(&partial, &copy));
+        });
     }
 
     pub(super) fn profile_settings_ui(&mut self, ui: &mut Ui) {
@@ -283,29 +339,51 @@ impl Megalodon {
         if !id.starts_with("library:") {
             return None;
         }
-        let avatar = self.avatar_options().into_iter().find(|a| a.id == id)?;
-        let files = self.files.as_ref()?.clone();
-        let cache = data::data_dir()
-            .join("image-cache")
-            .join(sources::stable_id(&format!(
-                "avatar|{}|{}|{}",
-                files.source.id, avatar.id, files.art_revision
-            )));
+        let key = format!("avatar:{id}");
+        if let Some(slot) = self.images.get_mut(&key) {
+            slot.touched = self.frame;
+            return slot.texture.clone();
+        }
+        let listed = self.avatar_options().into_iter().find(|a| a.id == id);
+        let (location, local, cache) = match (listed, &self.files) {
+            (Some(avatar), Some(files)) => {
+                let cache = Self::avatar_cache(files, id);
+                (avatar.location, avatar.local, cache)
+            }
+            _ => {
+                let copy = Self::avatar_copy(id);
+                if !copy.exists() {
+                    return None;
+                }
+                (copy.to_string_lossy().into_owned(), true, copy)
+            }
+        };
         // Decoded once at the largest size it is shown, in physical pixels, with a
         // high-quality filter: small circles stay crisp instead of soft or jagged.
         let width = artwork_width(ctx, 128);
-        self.load_library_image(
-            ctx,
-            format!("avatar:{id}"),
-            avatar.location,
-            avatar.local,
-            cache,
-            width,
-        )
+        self.load_library_image(ctx, key, location, local, cache, width)
+    }
+
+    /// Whose picture the gallery is choosing: the profile being edited, or the
+    /// one in use.
+    fn avatar_user(&self) -> jellyfin::User {
+        self.profiles
+            .avatar_for
+            .as_ref()
+            .and_then(|id| {
+                let name = self.preferences.local_profiles.get(id)?.clone();
+                Some(jellyfin::User {
+                    id: id.clone(),
+                    name,
+                    ..Default::default()
+                })
+            })
+            .unwrap_or_else(|| self.current_user())
     }
 
     fn choose_avatar(&mut self, ctx: &Context, id: &str) -> bool {
-        let user = self.current_user();
+        let user = self.avatar_user();
+        let own = user.id == self.current_user().id;
         let key = self.identity_key(&user.id);
         if id == AUTO_AVATAR {
             self.preferences.avatars.remove(&key);
@@ -313,8 +391,10 @@ impl Megalodon {
                 self.error = Some(error);
                 return false;
             }
-            self.profile = None;
-            self.profile_id = None;
+            if own {
+                self.profile = None;
+                self.profile_id = None;
+            }
             return true;
         }
         if !self.avatar_options().iter().any(|a| a.id == id) {
@@ -334,8 +414,12 @@ impl Megalodon {
             self.error = Some(error);
             return false;
         }
-        self.profile = self.avatar_texture(ctx, &id);
-        self.profile_id = Some(id);
+        let texture = self.avatar_texture(ctx, &id);
+        self.keep_avatar_copy(&id);
+        if own {
+            self.profile = texture;
+            self.profile_id = Some(id);
+        }
         true
     }
 
@@ -474,6 +558,11 @@ impl Megalodon {
         self.page = Page::Profiles;
         self.avatar_picker = false;
         self.cancel_profile_form();
+        self.profiles.managing = false;
+        self.list_profiles();
+    }
+
+    fn list_profiles(&mut self) {
         self.profiles.users = self
             .preferences
             .local_profiles
@@ -519,6 +608,21 @@ impl Megalodon {
             Some(id) => self.avatar_texture(ui.ctx(), id),
             None => None,
         };
+        // On its way: a quiet disc, never a letter that turns into a face.
+        let loading = texture.is_none()
+            && avatar_id.as_ref().is_some_and(|id| {
+                self.images
+                    .get(&format!("avatar:{id}"))
+                    .is_some_and(|slot| !slot.failed)
+            });
+        if loading {
+            ui.painter().circle_filled(
+                rect.center(),
+                rect.width() / 2.0,
+                ctl::screen().gamma_multiply(alpha),
+            );
+            return;
+        }
         let shown = self.displayed_avatar(&user.id, avatar_id.as_deref(), texture.is_some());
         paint_avatar(ui, Some(&shown), texture.as_ref(), &user.name, rect, alpha);
     }
@@ -536,12 +640,14 @@ impl Megalodon {
         } else if compact {
             104.0
         } else {
-            ((ui.ctx().content_rect().height() - 520.0) * 0.34).clamp(128.0, 260.0)
+            ((ui.ctx().content_rect().height() - 400.0) * 0.46).clamp(128.0, 420.0)
         });
         ui.vertical_centered(|ui| {
             ui.label(
                 RichText::new(if self.profiles.creating {
                     "Añadir perfil"
+                } else if self.profiles.managing {
+                    "Gestionar perfiles"
                 } else {
                     "¿Quién está viendo?"
                 })
@@ -555,6 +661,7 @@ impl Megalodon {
             return;
         }
         let mut users: Vec<_> = self.profiles.users.clone().into_iter().map(Some).collect();
+        let managing = self.profiles.managing;
         users.push(None); // Adding a person belongs beside the people, not in a toolbar.
         let compact = ui.available_width() < 900.0;
         let preferred_width = if compact { 144.0 } else { 176.0 };
@@ -643,7 +750,11 @@ impl Megalodon {
                     WidgetInfo::labeled(
                         WidgetType::Button,
                         !self.profiles.busy,
-                        format!("Ver como {}", user.name),
+                        if managing {
+                            format!("Editar {}", user.name)
+                        } else {
+                            format!("Ver como {}", user.name)
+                        },
                     )
                 });
                 let hover = ctl::motion(
@@ -663,7 +774,20 @@ impl Megalodon {
                     Vec2::splat(diameter),
                 );
                 self.user_portrait(ui, user, circle, 1.0);
-                let active = user.id == current_user.id;
+                if managing {
+                    ui.painter().circle_filled(
+                        circle.center(),
+                        diameter / 2.0,
+                        Color32::from_black_alpha((110.0 + 40.0 * hover) as u8),
+                    );
+                    ctl::icon(
+                        ui.painter(),
+                        Rect::from_center_size(circle.center(), Vec2::splat(30.0)),
+                        Icon::Pencil,
+                        text_color(),
+                    );
+                }
+                let active = user.id == current_user.id && !managing;
                 if active || hover > 0.0 {
                     ui.painter().circle_stroke(
                         circle.center(),
@@ -704,16 +828,217 @@ impl Megalodon {
                     );
                 }
                 if response.clicked() {
-                    self.select_profile(ui.ctx(), user.clone());
+                    if managing {
+                        self.profiles.error = None;
+                        self.profiles.editing = Some(ProfileEdit {
+                            id: user.id.clone(),
+                            name: user.name.clone(),
+                            removing: false,
+                        });
+                    } else {
+                        self.select_profile(ui.ctx(), user.clone());
+                    }
                 }
             }
         }
-        if let Some(error) = &self.profiles.error {
+        ui.add_space(20.0);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+        if ctl::button(
+            ui,
+            Rect::from_center_size(row.center(), vec2(200.0, 44.0)),
+            if managing {
+                "Listo"
+            } else {
+                "Gestionar perfiles"
+            },
+            None,
+            if managing {
+                ButtonStyle::Primary
+            } else {
+                ButtonStyle::Soft
+            },
+        )
+        .clicked()
+        {
+            self.profiles.managing = !managing;
+        }
+        self.profile_editor(ui.ctx());
+        if let Some(error) = &self.profiles.error
+            && self.profiles.editing.is_none()
+        {
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new(error).color(focus()));
             });
         }
         ui.add_space(8.0);
+    }
+
+    /// Escape leaves the editor before it leaves the management screen.
+    pub(super) fn close_profile_editor(&mut self) -> bool {
+        self.profiles.editing.take().is_some()
+    }
+
+    /// Name, picture and removal of one profile, in a dialog over the people.
+    fn profile_editor(&mut self, ctx: &Context) {
+        let Some(mut edit) = self.profiles.editing.take() else {
+            return;
+        };
+        let user = jellyfin::User {
+            id: edit.id.clone(),
+            name: self
+                .preferences
+                .local_profiles
+                .get(&edit.id)
+                .cloned()
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        let removing = edit.removing;
+        let title = if removing {
+            format!("¿Eliminar «{}»?", user.name)
+        } else {
+            "Editar perfil".to_owned()
+        };
+        let mut done = false;
+        let close = ctl::dialog(ctx, "profile-editor", &title, 440.0, |ui| {
+            let width = ui.available_width();
+            if removing {
+                let (videos, favorites) = self.profile_contents(&edit.id);
+                let count = |n: usize, one: &str, many: &str| match n {
+                    1 => format!("1 {one}"),
+                    n => format!("{n} {many}"),
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "Se borran de este equipo su avatar, sus ajustes, su progreso ({}) y sus favoritos ({}). No se puede deshacer. Tus vídeos no se tocan.",
+                        count(videos, "vídeo", "vídeos"),
+                        count(favorites, "título", "títulos"),
+                    ))
+                    .size(15.0)
+                    .color(muted()),
+                );
+                ui.add_space(22.0);
+                let (row, _) = ui.allocate_exact_size(vec2(width, 46.0), Sense::hover());
+                let half = (width - 12.0) / 2.0;
+                let keep = Rect::from_min_size(row.min, vec2(half, 46.0));
+                if ctl::button(ui, keep, "Cancelar", None, ButtonStyle::Soft).clicked() {
+                    edit.removing = false;
+                }
+                let remove =
+                    Rect::from_min_size(row.min + vec2(half + 12.0, 0.0), vec2(half, 46.0));
+                if ctl::button(ui, remove, "Eliminar perfil", None, ButtonStyle::Primary).clicked()
+                {
+                    done = self.remove_profile(ui.ctx(), &edit.id);
+                }
+            } else {
+                let (row, _) = ui.allocate_exact_size(vec2(width, 88.0), Sense::hover());
+                let portrait = Rect::from_min_size(row.min, Vec2::splat(88.0));
+                self.user_portrait(ui, &user, portrait, 1.0);
+                let change = Rect::from_min_size(
+                    pos2(portrait.right() + 20.0, row.center().y - 22.0),
+                    vec2(170.0, 44.0),
+                );
+                if ctl::button(ui, change, "Cambiar avatar", None, ButtonStyle::Soft).clicked() {
+                    self.profiles.avatar_for = Some(edit.id.clone());
+                    self.open_avatar_gallery();
+                    done = true;
+                }
+                ui.add_space(20.0);
+                ui.label(RichText::new("Nombre").color(muted()));
+                ui.add_space(4.0);
+                let field = ui.add_sized(
+                    vec2(width, 46.0),
+                    TextEdit::singleline(&mut edit.name).margin(vec2(14.0, 13.0)),
+                );
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.add_space(18.0);
+                let (row, _) = ui.allocate_exact_size(vec2(width, 46.0), Sense::hover());
+                if ctl::button(ui, row, "Guardar", None, ButtonStyle::Primary).clicked() || enter {
+                    done = self.rename_profile(&edit.id, &edit.name);
+                }
+                if self.preferences.local_profiles.len() > 1 {
+                    ui.add_space(8.0);
+                    let (row, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
+                    if ctl::button(ui, row, "Eliminar perfil", None, ButtonStyle::Quiet).clicked() {
+                        edit.removing = true;
+                        self.profiles.error = None;
+                    }
+                }
+            }
+            if let Some(error) = &self.profiles.error {
+                ui.add_space(8.0);
+                ui.label(RichText::new(error).color(focus()));
+            }
+        });
+        if !close && !done {
+            self.profiles.editing = Some(edit);
+        }
+    }
+
+    /// Titles with progress and favourites, in every connection.
+    fn profile_contents(&self, id: &str) -> (usize, usize) {
+        let middle = format!("|{id}|");
+        (
+            self.preferences
+                .history
+                .keys()
+                .filter(|key| key.contains(&middle))
+                .count(),
+            self.preferences
+                .favorites
+                .iter()
+                .filter(|(key, favorite)| **favorite && key.contains(&middle))
+                .count(),
+        )
+    }
+
+    fn rename_profile(&mut self, id: &str, name: &str) -> bool {
+        let name = name.trim().to_owned();
+        if !(1..=64).contains(&name.chars().count()) {
+            self.profiles.error = Some("Escribe un nombre de hasta 64 caracteres.".into());
+            return false;
+        }
+        let previous = self.preferences.local_profiles.insert(id.into(), name);
+        if let Err(error) = self.save_preferences() {
+            if let Some(previous) = previous {
+                self.preferences.local_profiles.insert(id.into(), previous);
+            }
+            self.profiles.error = Some(error);
+            return false;
+        }
+        self.profiles.error = None;
+        self.list_profiles();
+        true
+    }
+
+    fn remove_profile(&mut self, ctx: &Context, id: &str) -> bool {
+        if self.preferences.local_profile == id {
+            // Hand over to somebody else before forgetting the person in use.
+            let other = self.profiles.users.iter().find(|u| u.id != id).cloned();
+            let Some(other) = other else { return false };
+            self.select_profile(ctx, other);
+            self.page = Page::Profiles;
+            if self.preferences.local_profile == id {
+                return false; // The change could not be saved; the error is shown.
+            }
+        }
+        // Keep a way back: nothing is forgotten unless it can be saved.
+        let Ok(previous) = serde_json::to_value(&self.preferences) else {
+            return false;
+        };
+        if !self.preferences.remove_profile(id) {
+            return false;
+        }
+        if let Err(error) = self.save_preferences() {
+            if let Ok(previous) = serde_json::from_value(previous) {
+                self.preferences = previous;
+            }
+            self.profiles.error = Some(error);
+            return false;
+        }
+        self.profiles.error = None;
+        self.list_profiles();
+        true
     }
 
     pub(super) fn cancel_profile_form(&mut self) {
@@ -787,10 +1112,18 @@ impl Megalodon {
     }
 
     pub(super) fn open_avatar_carousel(&mut self) {
+        self.profiles.avatar_for = None;
+        self.open_avatar_gallery();
+        self.page = Page::Settings;
+    }
+
+    fn open_avatar_gallery(&mut self) {
         let options = self.avatar_options();
         let current = self
-            .profile_id
-            .clone()
+            .preferences
+            .avatars
+            .get(&self.identity_key(&self.avatar_user().id))
+            .cloned()
             .filter(|id| options.iter().any(|a| &a.id == id));
         self.profiles.avatar_category = current
             .as_ref()
@@ -800,7 +1133,6 @@ impl Megalodon {
             .unwrap_or_else(|| DEFAULT_CATEGORY.into());
         self.profiles.avatar_selected = current.or_else(|| Some(AUTO_AVATAR.into()));
         self.avatar_picker = true;
-        self.page = Page::Settings;
         self.error = None;
     }
 
@@ -819,9 +1151,10 @@ impl Megalodon {
             self.profiles.avatar_category = categories.first().cloned().unwrap_or_default();
         }
         let has_library = !options.is_empty();
-        let auto = self.auto_avatar(&self.current_user().id);
+        let auto = self.auto_avatar(&self.avatar_user().id);
         let can_upload = self.files.is_some();
-        let user = self.current_user();
+        let user = self.avatar_user();
+        let own = user.id == self.current_user().id;
         let viewport = ui.ctx().content_rect();
         let compact = viewport.height() < 650.0 || ui.available_width() < 800.0;
         ui.add_space(if compact { 88.0 } else { 112.0 });
@@ -862,7 +1195,11 @@ impl Megalodon {
             super::ui::text(
                 ui.painter(),
                 pos2(x, head.top() + 2.0),
-                "Tu avatar",
+                if own {
+                    "Tu avatar".to_owned()
+                } else {
+                    format!("Avatar de {}", user.name)
+                },
                 if compact { 24.0 } else { 30.0 },
                 text_color(),
             );
@@ -1150,6 +1487,12 @@ impl Megalodon {
     }
 }
 
+struct ProfileEdit {
+    id: String,
+    name: String,
+    removing: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Profiles {
     pub users: Vec<jellyfin::User>,
@@ -1157,6 +1500,10 @@ pub(super) struct Profiles {
     pub error: Option<String>,
     pub request: u64,
     pub creating: bool,
+    /// Choosing a person edits them instead of switching to them.
+    pub managing: bool,
+    editing: Option<ProfileEdit>,
+    avatar_for: Option<String>,
     pub name: String,
     avatar_selected: Option<String>,
     avatar_category: String,

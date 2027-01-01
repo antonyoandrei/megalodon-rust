@@ -152,3 +152,17 @@ La última petición vuelve a centrar la marca en el animal y el nombre Megalodo
 La navegación comparte un fundido de 240 ms, incluida la apertura y salida de avatares, el formulario de acceso o creación de perfil y las fichas de títulos distintos. La cabecera conserva su posición. Un segundo cambio parte de la composición visible; Escape se resuelve antes de capturar el destino para evitar un fotograma de salto. Cada pantalla interior conserva su propio desplazamiento. La reproducción entra y sale sobre negro opaco y nunca reutiliza el callback de vídeo como una imagen congelada. Movimiento reducido elimina el fundido sin ocultar carga, foco ni selección.
 
 «Seguir viendo» muestra el nombre de la serie y, debajo, temporada, episodio y título del capítulo, con dos líneas disponibles y el progreso real sobre el fotograma. Temporada cero se presenta como Especiales; los números ausentes no se inventan. El nombre accesible contiene el mismo contexto.
+
+## Episodios con progreso
+
+La ficha de una serie cabe en una pantalla: escenario arriba y un solo carrusel de episodios debajo, sin bajar. El escenario mide lo que deja libre el carrusel. Sustituye a la cuadrícula de 24 tarjetas, que escondía el episodio que toca dos filas más abajo.
+
+El carrusel contiene la temporada entera y se abre en el episodio que toca: lo visto queda a la izquierda y lo que sigue, a la derecha. Encima, una sola fila: selector de temporada con lo visto en cada una («56 de 80 vistos»), saltos con números reales si pasa de 24 episodios («49–72») y flechas. El salto marcado sigue a la posición. La última tarjeta abre la temporada siguiente. Un salto largo llega desde una pantalla de distancia, para no pedir las portadas intermedias.
+
+Cada portada va a todo color y lleva como mucho una señal: círculo blanco con check si está visto, línea de progreso si está a medias y etiqueta «Siguiente» o «Continuar» en el que toca; una serie sin empezar no lleva etiqueta. Debajo, «Episodio 57 · 22 min» y el título. La sinopsis del episodio vive en su ficha. Pulsar la portada reproduce, pulsar el texto abre la ficha y «⋯» reúne ficha, marcar como visto o no visto y «Marcar vistos hasta este».
+
+El velo del escenario usa el color del fondo con caída suave. Una rampa recta convierte las imágenes claras en una mancha gris.
+
+## Gestión de perfiles
+
+«Gestionar perfiles», bajo las personas, cambia la acción de pulsar a alguien: editar en vez de entrar. Un diálogo reúne avatar, nombre y eliminar. Eliminar pide confirmación y dice cuánto progreso y cuántos favoritos se pierden. Siempre queda un perfil. Las fotos elegidas se guardan en el equipo: todas aparecen al abrir, sin entrar en cada perfil ni esperar a la biblioteca. Mientras una carga se ve un disco neutro, nunca una letra que cambia a foto.

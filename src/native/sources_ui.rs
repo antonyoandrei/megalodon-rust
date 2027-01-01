@@ -118,87 +118,12 @@ impl Megalodon {
     pub(super) fn refresh_files(&mut self, ctx: &Context) {
         let Some(files) = &self.files else { return };
         let user = self.local_user();
-        let account = self.profile_key(&user.id);
         let mut catalog = files.catalog(user);
         for item in &mut catalog.items {
             self.local_state(item);
         }
-        let mut resume: Vec<_> = files
-            .items
-            .iter()
-            .filter_map(|item| {
-                self.preferences
-                    .history
-                    .get(&format!("{account}|{}", item.id))
-            })
-            .filter(|w| history::resumable(&w.item))
-            .cloned()
-            .collect();
-        // Next up: when the latest watched episode of a series is finished, the
-        // following one (by season and number) continues the row, unless watched.
-        let mut latest: std::collections::HashMap<&str, &history::Watch> = Default::default();
-        for item in files.items.iter().filter(|i| i.kind == "Episode") {
-            let (Some(series), Some(watch)) = (
-                item.series_id.as_deref(),
-                self.preferences
-                    .history
-                    .get(&format!("{account}|{}", item.id)),
-            ) else {
-                continue;
-            };
-            if latest.get(series).is_none_or(|w| watch.updated > w.updated) {
-                latest.insert(series, watch);
-            }
-        }
-        for (series, watch) in latest {
-            if !watch.complete
-                || resume
-                    .iter()
-                    .any(|w| w.item.series_id.as_deref() == Some(series))
-            {
-                continue;
-            }
-            let order = |i: &Item| {
-                (
-                    i.parent_index_number.unwrap_or(0),
-                    i.index_number.unwrap_or(0),
-                )
-            };
-            let current = order(&watch.item);
-            let next = files
-                .episodes(series)
-                .into_iter()
-                .filter(|e| e.parent_index_number.unwrap_or(0) > 0 || current.0 == 0)
-                .find(|e| {
-                    order(e) > current
-                        && !self
-                            .preferences
-                            .history
-                            .get(&format!("{account}|{}", e.id))
-                            .is_some_and(|w| w.complete)
-                });
-            if let Some(next) = next {
-                resume.push(history::Watch {
-                    item: next,
-                    position: 0.0,
-                    duration: 0.0,
-                    updated: watch.updated,
-                    complete: false,
-                });
-            }
-        }
-        resume.sort_by_key(|w| std::cmp::Reverse(w.updated));
-        self.resume_items = resume
-            .into_iter()
-            .map(|mut w| {
-                if let Some(current) = files.items.iter().find(|i| i.id == w.item.id) {
-                    w.item = current.clone();
-                }
-                self.local_state(&mut w.item);
-                w.item
-            })
-            .collect();
         self.catalog = Some(Arc::new(catalog));
+        self.refresh_file_resume();
         let user = self.local_user();
         self.apply_profile_preferences(&user.id);
         self.load_local_portrait(ctx);
@@ -226,7 +151,7 @@ impl Megalodon {
             return;
         };
         self.local_state(&mut item);
-        self.episodes = files.episodes(id);
+        self.load_file_episodes(id);
         self.previous = if self.page == Page::Detail {
             self.previous
         } else {
@@ -242,8 +167,13 @@ impl Megalodon {
             .filter_map(|i| i.parent_index_number)
             .find(|n| *n > 0)
             .unwrap_or(0);
-        self.episode_page = 0;
-        let mut episodes = std::mem::take(&mut self.episodes);
+        self.episode_jump = Some(0);
+    }
+    /// Episodes always carry the profile's progress and the edited details, so
+    /// coming back from the player never shows them as unwatched.
+    fn load_file_episodes(&mut self, series: &str) {
+        let Some(files) = &self.files else { return };
+        let mut episodes = files.episodes(series);
         for item in &mut episodes {
             self.local_state(item);
         }
@@ -259,7 +189,7 @@ impl Megalodon {
         self.stop();
         self.local_state(&mut item);
         if let Some(series) = &item.series_id {
-            self.episodes = files.episodes(series);
+            self.load_file_episodes(series);
         }
         let start = if resume {
             item.user_data

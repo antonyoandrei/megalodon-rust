@@ -56,6 +56,64 @@ pub fn resumable(item: &Item) -> bool {
             })
     })
 }
+fn order(item: &Item) -> (u32, u32) {
+    (
+        item.parent_index_number.unwrap_or(0),
+        item.index_number.unwrap_or(0),
+    )
+}
+/// The episode a series continues with and when it was last watched: the latest
+/// one while it is unfinished, else the following unfinished episode. `None`
+/// for a series never started or already finished.
+pub fn next_up<'a>(
+    episodes: &[&'a Item],
+    preferences: &data::Preferences,
+    scope: &str,
+) -> Option<(&'a Item, u64)> {
+    let watch = |item: &Item| preferences.history.get(&format!("{scope}|{}", item.id));
+    // Opening a video and leaving at once says nothing about progress.
+    let (latest, seen) = episodes
+        .iter()
+        .filter_map(|e| watch(e).map(|w| (*e, w)))
+        .filter(|(_, w)| w.complete || resumable(&w.item))
+        .max_by_key(|(e, w)| (w.updated, order(e)))?;
+    if !seen.complete {
+        return Some((latest, seen.updated));
+    }
+    let current = order(latest);
+    episodes
+        .iter()
+        .filter(|e| order(e) > current && (order(e).0 > 0 || current.0 == 0))
+        .filter(|e| !watch(e).is_some_and(|w| w.complete))
+        .min_by_key(|e| order(e))
+        .map(|e| (*e, seen.updated))
+}
+/// "Seguir viendo" for a file library: everything half-watched plus the next
+/// episode of each series, most recent first.
+fn resume_row(items: &[Item], preferences: &data::Preferences, scope: &str) -> Vec<Item> {
+    let mut row: Vec<(&Item, u64)> = items
+        .iter()
+        .filter_map(|item| {
+            let watch = preferences.history.get(&format!("{scope}|{}", item.id))?;
+            resumable(&watch.item).then_some((item, watch.updated))
+        })
+        .collect();
+    let mut series = std::collections::HashMap::<&str, Vec<&Item>>::new();
+    for item in items.iter().filter(|i| i.kind == "Episode") {
+        if let Some(id) = item.series_id.as_deref() {
+            series.entry(id).or_default().push(item);
+        }
+    }
+    for episodes in series.values() {
+        if let Some((next, updated)) = next_up(episodes, preferences, scope)
+            && !row.iter().any(|(item, _)| item.id == next.id)
+        {
+            row.push((next, updated));
+        }
+    }
+    row.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
+    row.into_iter().map(|(item, _)| item.clone()).collect()
+}
 fn same_title(a: &str, b: &str) -> bool {
     let normalize = |s: &str| {
         let s = s
@@ -196,7 +254,54 @@ impl Megalodon {
         if resumable(&watch.item) {
             self.resume_items.insert(0, watch.item.clone());
         }
+        let complete = watch.complete;
         self.preferences.history.insert(key, watch);
+        // A finished episode hands its place to the next one.
+        if complete && self.files.is_some() {
+            self.refresh_file_resume();
+        }
+    }
+    pub(super) fn refresh_file_resume(&mut self) {
+        let Some(files) = self.files.clone() else {
+            return;
+        };
+        let scope = self.profile_key(&self.preferences.local_profile);
+        let mut row = resume_row(&files.items, &self.preferences, &scope);
+        for item in &mut row {
+            self.local_state(item);
+        }
+        self.resume_items = row;
+    }
+    /// Marks episodes as watched or not for the current profile only.
+    pub(super) fn set_watched(&mut self, items: &[Item], watched: bool) {
+        let scope = self.profile_key(&self.preferences.local_profile);
+        let previous = self.preferences.history.clone();
+        for item in items {
+            let key = format!("{scope}|{}", item.id);
+            if watched {
+                let duration = item.run_time_ticks.unwrap_or(0) as f64 / 10_000_000.0;
+                self.preferences
+                    .history
+                    .insert(key, Watch::new(item.clone(), 0.0, duration, true));
+            } else {
+                self.preferences.history.remove(&key);
+            }
+        }
+        if let Err(error) = self.save_preferences() {
+            self.preferences.history = previous;
+            self.error = Some(error);
+            return;
+        }
+        for item in items {
+            let mut item = item.clone();
+            self.local_state(&mut item);
+            self.update_item(&item);
+        }
+        if self.files.is_some() {
+            self.refresh_file_resume();
+        } else {
+            self.resume_items.retain(resumable);
+        }
     }
     pub(super) fn update_item(&mut self, item: &Item) {
         if let Some(catalog) = &mut self.catalog {
@@ -248,6 +353,10 @@ impl Megalodon {
             }
             self.catalog = Some(Arc::new(catalog));
         }
+        if self.files.is_some() {
+            self.refresh_file_resume();
+            return;
+        }
         let prefix = format!("{}|", self.profile_key(&self.preferences.local_profile));
         let mut watched: Vec<_> = self
             .preferences
@@ -260,18 +369,11 @@ impl Megalodon {
         self.resume_items = watched
             .into_iter()
             .filter_map(|mut w| {
-                let exists = if let Some(files) = &self.files {
-                    if let Some(current) = files.items.iter().find(|i| i.id == w.item.id) {
-                        w.item = current.clone();
-                    }
-                    files.media.contains_key(&w.item.id)
-                } else {
-                    self.catalog.as_ref().is_some_and(|c| {
-                        c.items
-                            .iter()
-                            .any(|i| i.id == w.item.id || Some(&i.id) == w.item.series_id.as_ref())
-                    })
-                };
+                let exists = self.catalog.as_ref().is_some_and(|c| {
+                    c.items
+                        .iter()
+                        .any(|i| i.id == w.item.id || Some(&i.id) == w.item.series_id.as_ref())
+                });
                 if !exists {
                     return None;
                 }
@@ -306,6 +408,63 @@ impl Megalodon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn episode(season: u32, number: u32) -> Item {
+        Item {
+            id: format!("s{season}e{number}"),
+            kind: "Episode".into(),
+            series_id: Some("pokemon".into()),
+            parent_index_number: Some(season),
+            index_number: Some(number),
+            ..Default::default()
+        }
+    }
+    fn watched(p: &mut data::Preferences, item: &Item, position: f64, ended: bool, at: u64) {
+        let mut watch = Watch::new(item.clone(), position, 1200.0, ended);
+        watch.updated = at;
+        p.history.insert(format!("drive|anto|{}", item.id), watch);
+    }
+    fn row(items: &[Item], p: &data::Preferences) -> Vec<String> {
+        resume_row(items, p, "drive|anto")
+            .into_iter()
+            .map(|i| i.id)
+            .collect()
+    }
+    #[test]
+    fn a_finished_episode_hands_its_place_to_the_next_one() {
+        let mut p: data::Preferences = serde_json::from_str("{}").unwrap();
+        let items = [
+            episode(0, 1),
+            episode(1, 1),
+            episode(1, 2),
+            episode(1, 3),
+            episode(2, 1),
+        ];
+        assert!(row(&items, &p).is_empty());
+        watched(&mut p, &items[1], 0.0, true, 10);
+        assert_eq!(row(&items, &p), ["s1e2"]);
+        assert!(resume_row(&items, &p, "drive|other").is_empty());
+        // Opened and closed at once: the series must not leave the row.
+        watched(&mut p, &items[2], 0.0, false, 20);
+        assert_eq!(row(&items, &p), ["s1e2"]);
+        watched(&mut p, &items[2], 300.0, false, 30);
+        assert_eq!(row(&items, &p), ["s1e2"]);
+        // The season ends and the next one continues; specials never interrupt.
+        watched(&mut p, &items[2], 0.0, true, 40);
+        watched(&mut p, &items[3], 0.0, true, 50);
+        assert_eq!(row(&items, &p), ["s2e1"]);
+        watched(&mut p, &items[4], 0.0, true, 60);
+        assert!(row(&items, &p).is_empty());
+    }
+    #[test]
+    fn an_old_unfinished_episode_does_not_hide_where_the_series_continues() {
+        let mut p: data::Preferences = serde_json::from_str("{}").unwrap();
+        let items = [episode(1, 1), episode(1, 2), episode(1, 3)];
+        watched(&mut p, &items[0], 300.0, false, 10);
+        watched(&mut p, &items[1], 0.0, true, 20);
+        let all: Vec<_> = items.iter().collect();
+        assert_eq!(next_up(&all, &p, "drive|anto").unwrap().0.id, "s1e3");
+        assert_eq!(row(&items, &p), ["s1e3", "s1e1"]);
+    }
     #[test]
     fn direct_migration_keeps_people_separate_and_rejects_ambiguous_episodes() {
         let mut p: data::Preferences = serde_json::from_str("{}").unwrap();

@@ -17,7 +17,7 @@ Inicio muestra destacados, novedades y Seguir viendo. Películas y Series filtra
 
 Todos los perfiles pertenecen a Megalodon: nombre, avatar, favoritos y progreso locales, sin contraseña para crearlos o cambiarlos. Las credenciales de Jellyfin solo autorizan la conexión a la biblioteca. Las personas recordadas se importan y el historial guardado se vincula a los archivos directos únicamente cuando la coincidencia es única y exacta. No se sincronizan los perfiles con la nube.
 
-El avatar abre los perfiles y «+» crea uno con nombre e imagen. Ajustes → Personalizar muestra los 44 avatares originales por colecciones. Guardar confirma; Cancelar conserva la anterior. Imagen, volumen, movimiento y siguiente episodio son por persona; conexiones y actualizaciones pertenecen a la instalación.
+El avatar abre los perfiles y «+» crea uno con nombre e imagen. «Gestionar perfiles» permite cambiar el nombre o el avatar de cualquiera y eliminarlo, con su progreso y favoritos de este equipo. Ajustes → Personalizar muestra los 44 avatares originales por colecciones. Guardar confirma; Cancelar conserva la anterior. Imagen, volumen, movimiento y siguiente episodio son por persona; conexiones y actualizaciones pertenecen a la instalación.
 
 En **Ajustes → Apariencia**, pasa el puntero por las muestras o recórrelas con el tabulador para comparar Cine, Abisal, Marea, Ámbar, Nebulosa y Negro puro. Haz clic o pulsa Intro para guardar el tema en tu perfil. Los perfiles existentes conservan el color que usaban antes de la actualización.
 
@@ -38,7 +38,7 @@ El fondo y los títulos permanecen fijos, sin parallax. El hero precarga sus esc
 
 ## Ver en otro dispositivo
 
-Al reproducir desde Jellyfin, el botón de pantalla permite buscar Chromecast y televisores DLNA, incluidos modelos LG compatibles. AirPlay utiliza un enlace temporal que se abre en Safari en iPhone, iPad o Mac. El envío directo desde Drive, WebDAV y carpetas está pendiente. La transmisión tiene pruebas locales de protocolo. Falta validar la compatibilidad con receptores físicos. Consulta [Transmisión](CASTING.md) para formatos y límites.
+Durante la reproducción, el botón de pantalla permite buscar Chromecast y televisores DLNA, incluidos modelos LG compatibles. AirPlay utiliza un enlace temporal que se abre en Safari en iPhone, iPad o Mac. Drive, WebDAV y carpetas envían el archivo original, sin convertirlo. La transmisión tiene pruebas locales de protocolo. Falta validar la compatibilidad con receptores físicos. Consulta [Transmisión](CASTING.md) para formatos y límites.
 
 ## Actualizar
 

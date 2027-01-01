@@ -85,9 +85,8 @@ async fn fixture(direct: bool) -> (Arc<Library>, data::Playback, tokio::task::Jo
 async fn relay_forwards_ranges_and_revokes_its_ticket_on_close() {
     let (library, playback, server) = fixture(true).await;
     let mut relay = Relay::start(
-        library,
+        Origin::Jellyfin(library, "profile".into()),
         &playback,
-        "profile",
         Ipv4Addr::LOCALHOST,
         Some(Ipv4Addr::LOCALHOST),
         0.0,
@@ -126,9 +125,8 @@ async fn relay_forwards_ranges_and_revokes_its_ticket_on_close() {
 async fn hls_rewrites_manifest_and_segment_urls_without_exporting_auth() {
     let (library, playback, server) = fixture(false).await;
     let mut relay = Relay::start(
-        library,
+        Origin::Jellyfin(library, "profile".into()),
         &playback,
-        "profile",
         Ipv4Addr::LOCALHOST,
         Some(Ipv4Addr::LOCALHOST),
         0.0,
@@ -176,4 +174,106 @@ async fn hls_rewrites_manifest_and_segment_urls_without_exporting_auth() {
     );
     relay.close();
     server.abort();
+}
+
+fn file_playback(url: String, headers: &str) -> data::Playback {
+    data::Playback {
+        item: serde_json::from_value::<Item>(
+            json!({"Id":"episode", "Name":"Episodio", "Type":"Episode"}),
+        )
+        .unwrap(),
+        url,
+        headers: headers.into(),
+        source_id: String::new(),
+        session_id: String::new(),
+        start: 0.0,
+        subtitles: vec![],
+    }
+}
+
+#[tokio::test]
+async fn drive_originals_reach_the_receiver_without_their_password() {
+    async fn rclone(headers: HeaderMap) -> Response {
+        if headers
+            .get("authorization")
+            .is_none_or(|v| v != "Basic c2VjcmV0")
+        {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        assert_eq!(headers["range"], "bytes=2-5");
+        (
+            StatusCode::PARTIAL_CONTENT,
+            [
+                ("content-range", "bytes 2-5/10"),
+                ("content-type", "application/octet-stream"),
+            ],
+            "CDEF",
+        )
+            .into_response()
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let router = Router::new().route("/{*path}", get(rclone));
+        axum::serve(listener, router).await.unwrap();
+    });
+    let playback = file_playback(
+        format!("http://{address}/Serie/Cap%C3%ADtulo%2001.mkv"),
+        "Authorization: Basic c2VjcmV0",
+    );
+    let here = Ipv4Addr::LOCALHOST;
+    let relay = Relay::start(Origin::File, &playback, here, Some(here), 0.0)
+        .await
+        .unwrap();
+    assert_eq!(relay.mime, "video/x-matroska");
+    assert!(!relay.transcoding);
+    assert!(!relay.media_url().contains("Serie"));
+    let response = reqwest::Client::new()
+        .get(relay.media_url())
+        .header("Range", "bytes=2-5")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.headers()["content-type"], "video/x-matroska");
+    assert_eq!(response.headers()["content-range"], "bytes 2-5/10");
+    assert!(response.headers().contains_key("contentfeatures.dlna.org"));
+    assert!(!format!("{:?}", response.headers()).contains("c2VjcmV0"));
+    assert_eq!(response.text().await.unwrap(), "CDEF");
+    server.abort();
+}
+
+#[tokio::test]
+async fn files_on_this_computer_are_served_by_range_and_revoked_on_close() {
+    let path = std::env::temp_dir().join(format!("megalodon-relay-{}.mp4", std::process::id()));
+    std::fs::write(&path, "ABCDEFGHIJ").unwrap();
+    let playback = file_playback(path.to_string_lossy().into_owned(), "");
+    assert!(sendable(&playback));
+    assert!(!sendable(&file_playback(
+        "https://example.com/a.mp4".into(),
+        ""
+    )));
+    let here = Ipv4Addr::LOCALHOST;
+    let mut relay = Relay::start(Origin::File, &playback, here, Some(here), 0.0)
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let url = relay.media_url();
+    let head = client.head(&url).send().await.unwrap();
+    assert_eq!(head.headers()["content-length"], "10");
+    let all = client.get(&url).send().await.unwrap();
+    assert_eq!(all.status(), StatusCode::OK);
+    assert_eq!(all.text().await.unwrap(), "ABCDEFGHIJ");
+    let end = client.get(&url).header("Range", "bytes=7-").send().await;
+    let end = end.unwrap();
+    assert_eq!(end.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(end.headers()["content-range"], "bytes 7-9/10");
+    assert_eq!(end.text().await.unwrap(), "HIJ");
+    let outside = client.get(&url).header("Range", "bytes=10-").send().await;
+    assert_eq!(outside.unwrap().status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    relay.close();
+    if let Ok(response) = client.get(url).send().await {
+        assert!(!response.status().is_success());
+    }
+    let _ = std::fs::remove_file(path);
 }

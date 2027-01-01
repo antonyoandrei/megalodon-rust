@@ -474,11 +474,7 @@ impl Megalodon {
                     Vec2::splat(44.0),
                 );
                 let options_rect = full_rect.translate(vec2(-56.0, 0.0));
-                if self.library.is_some()
-                    && self
-                        .playback
-                        .as_ref()
-                        .is_some_and(|p| !p.headers.is_empty())
+                if self.playback.as_ref().is_some_and(casting::sendable)
                     && ctl::floating_button(
                         ui,
                         options_rect.translate(vec2(-56.0, 0.0)),

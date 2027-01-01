@@ -300,6 +300,24 @@ impl Preferences {
         self.reduced_motion = settings.reduced_motion;
         self.volume = settings.volume.clamp(0.0, 100.0);
     }
+    /// Forgets one person: name, avatar, settings, add-ons, favourites and
+    /// progress in every connection. The last profile always stays.
+    pub fn remove_profile(&mut self, id: &str) -> bool {
+        if self.local_profiles.len() < 2 || self.local_profiles.remove(id).is_none() {
+            return false;
+        }
+        // Keys are «scope|person» or «scope|person|title».
+        let (end, middle) = (format!("|{id}"), format!("|{id}|"));
+        let theirs = |key: &String| key.ends_with(&end) || key.contains(&middle);
+        self.addons.remove(id);
+        self.avatars.retain(|key, _| !theirs(key));
+        self.profile_settings.retain(|key, _| !theirs(key));
+        self.history.retain(|key, _| !theirs(key));
+        self.favorites.retain(|key, _| !theirs(key));
+        self.positions.retain(|key, _| !theirs(key));
+        self.hidden_resume.retain(|key| !theirs(key));
+        true
+    }
     pub fn remember_settings(&mut self, key: &str) {
         self.profile_settings
             .insert(key.into(), self.current_settings());
@@ -353,6 +371,25 @@ mod tests {
         assert_eq!(prefs.theme, "abisal");
         prefs.activate_settings("a");
         assert_eq!(prefs.theme, "marea");
+    }
+
+    #[test]
+    fn removing_a_profile_forgets_only_that_person() {
+        let mut prefs: Preferences = serde_json::from_value(json!({
+            "local_profiles": {"local":"Mi perfil", "local-2":"Ana"},
+            "avatars": {"local|local":"color-1", "local|local-2":"color-2"},
+            "favorites": {"drive|local|film":true, "drive|local-2|film":true, "local|local-2|x":true}
+        }))
+        .unwrap();
+        prefs.hidden_resume.insert("drive|local|film".into());
+        assert!(!prefs.remove_profile("missing"));
+        assert!(prefs.remove_profile("local"));
+        assert_eq!(prefs.avatars.keys().collect::<Vec<_>>(), ["local|local-2"]);
+        assert_eq!(prefs.favorites.len(), 2);
+        assert!(prefs.hidden_resume.is_empty());
+        // Nobody is left without a profile.
+        assert!(!prefs.remove_profile("local-2"));
+        assert_eq!(prefs.local_profiles["local-2"], "Ana");
     }
 
     #[test]

@@ -177,7 +177,11 @@ pub struct Connection {
     control: String,
     service: String,
     url: String,
+    last: f64,
 }
+/// Byte seeking on an unconverted file, in DLNA's vocabulary.
+pub const SEEKABLE: &str =
+    "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
 impl Connection {
     pub fn open(
         control: &str,
@@ -197,9 +201,15 @@ impl Connection {
             control: control.into(),
             service: service.into(),
             url: url.into(),
+            last: start,
+        };
+        let features = if mime.contains("mpegurl") {
+            "*"
+        } else {
+            SEEKABLE
         };
         let metadata = format!(
-            "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>{}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo=\"http-get:*:{}:*\">{}</res></item></DIDL-Lite>",
+            "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>{}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo=\"http-get:*:{}:{features}\">{}</res></item></DIDL-Lite>",
             escape(title),
             escape(mime),
             escape(url)
@@ -211,8 +221,17 @@ impl Connection {
         // SetAVTransportURI must succeed before Play. On failure, do not stop another owner's media.
         let mut loaded = || -> Result<(), String> {
             connection.call("Play", vec![("Speed", "1".into())])?;
+            // A TV refuses to seek while it is still opening the video.
+            connection.wait_until_playing(Duration::from_secs(25))?;
             if start >= 1.0 {
-                connection.command(Command::Seek(start))?;
+                let mut tries = 0;
+                while let Err(error) = connection.command(Command::Seek(start)) {
+                    tries += 1;
+                    if tries == 4 {
+                        return Err(error);
+                    }
+                    std::thread::sleep(Duration::from_millis(700));
+                }
             }
             Ok(())
         };
@@ -251,6 +270,28 @@ impl Connection {
             .into());
         }
         Ok(body)
+    }
+    fn transport(&self) -> Result<String, String> {
+        let body = self.call("GetTransportInfo", vec![])?;
+        let doc =
+            roxmltree::Document::parse(&body).map_err(|_| "Estado del televisor no válido.")?;
+        Ok(text(&doc, "CurrentTransportState").unwrap_or("").into())
+    }
+    fn wait_until_playing(&self, limit: Duration) -> Result<(), String> {
+        let started = std::time::Instant::now();
+        loop {
+            match self.transport()?.as_str() {
+                "PLAYING" | "PAUSED_PLAYBACK" => return Ok(()),
+                // Some receivers report the previous state for a moment.
+                "STOPPED" | "NO_MEDIA_PRESENT" if started.elapsed() > limit / 3 => {
+                    return Err("El televisor no pudo abrir este vídeo.".into());
+                }
+                _ if started.elapsed() > limit => {
+                    return Err("El televisor tardó demasiado en abrir el vídeo.".into());
+                }
+                _ => std::thread::sleep(Duration::from_millis(400)),
+            }
+        }
     }
     fn position(&self) -> Result<(String, f64, f64), String> {
         let body = self.call("GetPositionInfo", vec![])?;
@@ -292,15 +333,18 @@ impl Connection {
         if !url.is_empty() && url != self.url {
             return Err("La reproducción del televisor cambió desde otro dispositivo.".into());
         }
-        let body = self.call("GetTransportInfo", vec![])?;
-        let doc =
-            roxmltree::Document::parse(&body).map_err(|_| "Estado del televisor no válido.")?;
-        let state = text(&doc, "CurrentTransportState").unwrap_or("");
+        let state = self.transport()?;
+        let ended = matches!(state.as_str(), "STOPPED" | "NO_MEDIA_PRESENT");
+        // A stopped TV reports 0: keep where the video really was.
+        if !ended {
+            self.last = position;
+        }
         Ok(Status {
-            position,
+            position: self.last,
             duration,
             paused: state == "PAUSED_PLAYBACK",
-            ended: matches!(state, "STOPPED" | "NO_MEDIA_PRESENT"),
+            ended,
+            finished: false,
         })
     }
 }
@@ -328,6 +372,7 @@ mod tests {
             actions: Vec<String>,
             title: String,
             target: String,
+            stopped: bool,
         }
         async fn control(
             State(state): State<Arc<Mutex<Receiver>>>,
@@ -362,7 +407,13 @@ mod tests {
                     escape(&state.uri)
                 ),
                 "GetTransportInfo" => {
-                    "<CurrentTransportState>PAUSED_PLAYBACK</CurrentTransportState>".into()
+                    let asked = state.actions.iter().filter(|a| *a == action).count();
+                    let current = match asked {
+                        1 => "TRANSITIONING",
+                        _ if state.stopped => "STOPPED",
+                        _ => "PAUSED_PLAYBACK",
+                    };
+                    format!("<CurrentTransportState>{current}</CurrentTransportState>")
                 }
                 _ => String::new(),
             };
@@ -395,13 +446,24 @@ mod tests {
             {
                 let mut state = state.lock().unwrap();
                 assert_eq!(
-                    &state.actions[..4],
-                    &["SetAVTransportURI", "Play", "GetPositionInfo", "Seek"]
+                    &state.actions[..6],
+                    &[
+                        "SetAVTransportURI",
+                        "Play",
+                        "GetTransportInfo",
+                        "GetTransportInfo",
+                        "GetPositionInfo",
+                        "Seek"
+                    ]
                 );
                 assert_eq!(state.title, "A & B");
                 assert_eq!(state.target, "00:01:12");
-                state.uri = "http://another-owner/video".into();
+                state.stopped = true;
             }
+            let status = receiver.status().unwrap();
+            assert!(status.ended && !status.finished);
+            assert_eq!(status.position, 72.0);
+            state.lock().unwrap().uri = "http://another-owner/video".into();
             assert!(receiver.command(Command::Stop).is_err());
             assert!(
                 !state

@@ -28,7 +28,7 @@ Necesitas Windows 10 u 11 de 64 bits y un controlador gráfico con OpenGL. El in
 
 ### Linux x64
 
-Elige la publicación **Linux x64**. En Ubuntu 24.04, descarga el paquete `.deb` y ejecuta `sudo apt install ./Megalodon-0.4.3-linux-x64.deb` desde la carpeta de descarga. Aparecerá en el menú de aplicaciones. La [guía de Linux](docs/LINUX.md) explica cómo usar el archivo portátil, actualizar y compilar desde el código fuente.
+Elige la publicación **Linux x64**. En Ubuntu 24.04, descarga el paquete `.deb` y ejecuta `sudo apt install ./Megalodon-0.5.0-linux-x64.deb` desde la carpeta de descarga. Aparecerá en el menú de aplicaciones. La [guía de Linux](docs/LINUX.md) explica cómo usar el archivo portátil, actualizar y compilar desde el código fuente.
 
 ## Conectar una biblioteca
 
@@ -79,8 +79,8 @@ Para completar una ficha puedes elegir el cartel, el fondo o el logotipo desde e
 - **Reproducción.** Pulsa `Espacio` para pausar o continuar. Los saltos de diez segundos se acumulan. En **Audio y subtítulos** puedes cambiar de pista y ajustar el volumen.
 - **Episodios.** Guarda cada serie en su carpeta dentro de `Series`. Megalodon entiende `S01E01`, `1x01` y numeraciones simples como `Serie - 01 - Título.mp4`.
 - **Subtítulos externos.** Megalodon ofrece los archivos SRT, ASS, SSA, VTT, SUB, SUP y SMI que estén junto al vídeo o en una carpeta `Subs`, tanto en Drive y WebDAV como en carpetas locales. Usa el nombre del vídeo y añade el idioma: `Película (2026).es.srt`, `Película (2026).en.forced.srt`. En los episodios basta con que coincida el número (`S01E02`). Las parejas IDX y SUB solo funcionan en carpetas locales.
-- **Perfiles.** Pulsa el avatar y después **+** para crear otro perfil sin contraseña. Para cambiar el tema de ese perfil abre **Ajustes → Apariencia** y compara Cine, Abisal, Marea, Ámbar, Nebulosa y Negro puro.
-- **Televisión.** Con Jellyfin hay opciones para Chromecast y DLNA. AirPlay utiliza un enlace temporal que se abre en Safari. El envío desde Drive, WebDAV o carpetas está pendiente. Consulta la [compatibilidad y los límites de transmisión](docs/CASTING.md).
+- **Perfiles.** Pulsa el avatar y después **+** para crear otro perfil sin contraseña. Con **Gestionar perfiles** cambias el nombre o el avatar de cualquiera, o lo eliminas. Para cambiar el tema de ese perfil abre **Ajustes → Apariencia** y compara Cine, Abisal, Marea, Ámbar, Nebulosa y Negro puro.
+- **Televisión.** Envía vídeos de Drive, carpetas, WebDAV o Jellyfin a un Chromecast o al reproductor propio de la TV (DLNA). AirPlay utiliza un enlace temporal que se abre en Safari. Consulta la [compatibilidad y los límites de transmisión](docs/CASTING.md).
 
 ## Actualizaciones en Windows y Linux
 
