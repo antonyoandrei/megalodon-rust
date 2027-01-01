@@ -434,6 +434,9 @@ impl Megalodon {
             {
                 self.source_editor.remove = Some(source.id.clone());
             }
+            if active {
+                self.state_settings(ui);
+            }
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {

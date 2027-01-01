@@ -278,7 +278,7 @@ impl Default for State {
         }
     }
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Patch {
     pub id: String,
     pub name: Option<String>,
@@ -307,7 +307,7 @@ pub struct Patch {
     pub episodes: std::sync::Arc<HashMap<String, EpisodeInfo>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EpisodeInfo {
     name: Option<String>,
     expanded_name: Option<String>,
@@ -474,6 +474,7 @@ pub struct Alternative {
 /// The person's artwork overrides: item id → kind → URL, or "local" for the
 /// library's own image. Absent means automatic.
 pub type Choices = HashMap<String, HashMap<String, String>>;
+pub const TMDB_VERIFIED: &str = "Token verificado por TMDB.";
 pub const LOCAL_CHOICE: &str = "local";
 pub fn load_choices() -> Choices {
     std::fs::read(data::data_dir().join("artwork-choices.json"))
@@ -581,6 +582,15 @@ impl Patch {
     }
 }
 
+/// An image of the library's own. «metadata» marks one a provider gave earlier,
+/// which must not stop the same search from finding it again.
+fn library_image(item: &Item, kind: &str) -> bool {
+    if kind == "Backdrop" {
+        item.backdrop_image_tags.iter().any(|t| t != "metadata")
+    } else {
+        item.image_tags.get(kind).is_some_and(|t| t != "metadata")
+    }
+}
 #[derive(Clone)]
 struct Candidate {
     url: String,
@@ -1210,14 +1220,7 @@ impl Api {
                 maze_images = self.json("TVmaze", &format!("/shows/{id}/images"), &[], cancel)?;
             }
         }
-        let wanted = |kind: &str| {
-            settings.replace_images
-                || if kind == "Backdrop" {
-                    item.backdrop_image_tags.is_empty()
-                } else {
-                    !item.image_tags.contains_key(kind)
-                }
-        };
+        let wanted = |kind: &str| settings.replace_images || !library_image(item, kind);
         let mut candidates: HashMap<&str, Vec<Candidate>> = HashMap::new();
         for (kind, tmdb_key, fanart_key, maze_type) in [
             (
@@ -1743,7 +1746,7 @@ pub fn run(
             Ok(())
         });
         match result {
-            Ok(()) => tmdb_status("Token verificado por TMDB.".into()),
+            Ok(()) => tmdb_status(TMDB_VERIFIED.into()),
             Err(error) => {
                 tmdb_status(error.clone());
                 if !settings
@@ -2160,6 +2163,24 @@ mod tests {
         );
         assert!(!patch.with_choices(&choices).images.contains_key("Primary"));
     }
+    #[test]
+    fn images_found_earlier_are_not_taken_for_the_librarys_own() {
+        let mut item = Item::default();
+        let patch = Patch {
+            images: [
+                ("Primary".to_owned(), String::new()),
+                ("Backdrop".to_owned(), String::new()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        patch.apply(&mut item);
+        assert!(!library_image(&item, "Primary") && !library_image(&item, "Backdrop"));
+        item.image_tags.insert("Logo".into(), "local".into());
+        item.backdrop_image_tags.insert(0, "local".into());
+        assert!(library_image(&item, "Logo") && library_image(&item, "Backdrop"));
+    }
+
     #[test]
     fn sharpest_backdrop_wins_and_saved_choices_survive() {
         let image = |w, h, url: &str| Candidate {

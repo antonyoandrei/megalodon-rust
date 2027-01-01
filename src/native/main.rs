@@ -30,6 +30,8 @@ mod services;
 mod sources;
 mod sources_ui;
 mod subtitles;
+mod sync;
+mod sync_ui;
 mod ui;
 mod updates;
 mod updates_ui;
@@ -74,6 +76,8 @@ enum Message {
     Auth(u64, Result<Config, String>),
     CachedFiles(u64, files::Files),
     Files(u64, Result<files::Files, String>),
+    StateRead(String, Result<sync_ui::Reading, String>),
+    StateSent(String, Result<(), String>),
     SourceAdded(u64, Result<sources::Source, String>),
     FolderChosen(u64, Option<std::path::PathBuf>),
     Playback(u64, Result<data::Playback, String>),
@@ -122,6 +126,7 @@ struct Megalodon {
     #[cfg(feature = "motion-capture")]
     qa_detail: Option<&'static str>,
     files: Option<Arc<files::Files>>,
+    sync: sync_ui::State,
     source_cancel: Arc<std::sync::atomic::AtomicBool>,
     catalog: Option<Arc<Catalog>>,
     library_index: ui::LibraryIndex,
@@ -403,6 +408,7 @@ impl Megalodon {
             #[cfg(feature = "motion-capture")]
             qa_detail: None,
             files: None,
+            sync: Default::default(),
             source_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             catalog: None,
             library_index: Default::default(),
@@ -844,7 +850,8 @@ impl Megalodon {
                         continue;
                     }
                     let id = patch.id.clone();
-                    let patch = patch.with_choices(&self.metadata.choices);
+                    let patch = self.metadata_found(patch);
+                    let patch = self.with_choices(patch);
                     if !patch.episodes.is_empty() {
                         for episode in self
                             .detail
@@ -877,6 +884,7 @@ impl Megalodon {
                                 files::invalidate_inventory(&files.source.id);
                             }
                             self.choose_artwork(&id, &kind, Some(metadata::LOCAL_CHOICE.into()));
+                            self.image_saved();
                         }
                         Err(e) if e.is_empty() => {}
                         Err(e) => self.error = Some(e),
@@ -896,7 +904,10 @@ impl Megalodon {
                 }
                 Message::DriveWrites(result) => {
                     self.metadata.status = match result {
-                        Ok(()) => "Listo: Megalodon ya puede guardar imágenes en tu Drive.".into(),
+                        Ok(()) => {
+                            self.state_writable();
+                            "Listo: Megalodon ya puede guardar en tu Drive.".into()
+                        }
                         Err(e) => e,
                     };
                 }
@@ -943,6 +954,7 @@ impl Megalodon {
                         self.open_artwork_picker(&id, 1);
                     }
                     self.metadata.busy = false;
+                    self.metadata_finished(result.is_ok());
                     self.metadata.status = match result {
                         Ok(0) => {
                             "Consulta terminada. No hay coincidencias seguras que añadir.".into()
@@ -979,6 +991,7 @@ impl Megalodon {
                 Message::CachedFiles(epoch, files) => {
                     if epoch == self.session_epoch {
                         self.files = Some(Arc::new(files));
+                        self.open_state(ctx);
                         self.refresh_files(ctx);
                         // Start showing saved artwork while Drive refreshes its inventory.
                         self.start_metadata(ctx);
@@ -1012,6 +1025,7 @@ impl Megalodon {
                                     || old.media.keys().any(|id| !files.media.contains_key(id))
                             });
                             self.files = Some(Arc::new(files));
+                            self.open_state(ctx);
                             self.refresh_files(ctx);
                             if changed {
                                 if self.metadata.busy {
@@ -1033,6 +1047,8 @@ impl Megalodon {
                         }
                     }
                 }
+                Message::StateRead(source, result) => self.state_read(ctx, &source, result),
+                Message::StateSent(source, result) => self.state_sent(&source, result),
                 Message::SourceAdded(request, result) => {
                     if request != self.source_editor.request {
                         continue;
@@ -1476,6 +1492,7 @@ impl eframe::App for Megalodon {
         self.messages(ctx);
         self.poll_cast(ctx);
         self.poll_updates(ctx);
+        self.poll_state(ctx);
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = file.path {
                 self.open_local(path.to_string_lossy().into_owned());
@@ -1556,6 +1573,7 @@ impl eframe::App for Megalodon {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+        self.close_state();
         self.files = None;
         let _ = self.save_preferences();
         if let Some(player) = &self.player {

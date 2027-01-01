@@ -481,6 +481,7 @@ impl Megalodon {
                 if let Some(files) = &self.files {
                     files::invalidate_inventory(&files.source.id);
                 }
+                self.image_saved();
                 self.profiles.avatar_category = avatar.category.clone();
                 self.profiles.avatar_selected = Some(avatar.id.clone());
                 self.profiles.uploaded_avatars.push(avatar);
@@ -562,7 +563,7 @@ impl Megalodon {
         self.list_profiles();
     }
 
-    fn list_profiles(&mut self) {
+    pub(super) fn list_profiles(&mut self) {
         self.profiles.users = self
             .preferences
             .local_profiles
@@ -910,7 +911,8 @@ impl Megalodon {
                 };
                 ui.label(
                     RichText::new(format!(
-                        "Se borran de este equipo su avatar, sus ajustes, su progreso ({}) y sus favoritos ({}). No se puede deshacer. Tus vídeos no se tocan.",
+                        "Se borran {} su avatar, sus ajustes, su progreso ({}) y sus favoritos ({}). No se puede deshacer. Tus vídeos no se tocan.",
+                        if self.shares() { "de todos tus equipos" } else { "de este equipo" },
                         count(videos, "vídeo", "vídeos"),
                         count(favorites, "título", "títulos"),
                     ))
@@ -1509,6 +1511,6 @@ pub(super) struct Profiles {
     avatar_category: String,
     avatar_category_changed: Option<Instant>,
     /// Avatars saved from the app this session, shown before the next listing.
-    uploaded_avatars: Vec<files::LibraryAvatar>,
+    pub(super) uploaded_avatars: Vec<files::LibraryAvatar>,
     avatar_uploading: bool,
 }

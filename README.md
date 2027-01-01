@@ -28,7 +28,7 @@ Necesitas Windows 10 u 11 de 64 bits y un controlador gráfico con OpenGL. El in
 
 ### Linux x64
 
-Elige la publicación **Linux x64**. En Ubuntu 24.04, descarga el paquete `.deb` y ejecuta `sudo apt install ./Megalodon-0.5.1-linux-x64.deb` desde la carpeta de descarga. Aparecerá en el menú de aplicaciones. La [guía de Linux](docs/LINUX.md) explica cómo usar el archivo portátil, actualizar y compilar desde el código fuente.
+Elige la publicación **Linux x64**. En Ubuntu 24.04, descarga el paquete `.deb` y ejecuta `sudo apt install ./Megalodon-0.6.0-linux-x64.deb` desde la carpeta de descarga. Aparecerá en el menú de aplicaciones. La [guía de Linux](docs/LINUX.md) explica cómo usar el archivo portátil, actualizar y compilar desde el código fuente.
 
 ## Conectar una biblioteca
 
@@ -109,7 +109,7 @@ Se admite el recurso `stream` del [protocolo de Stremio](https://github.com/Stre
 
 ## Datos y privacidad
 
-Los perfiles, favoritos, ajustes e historial se guardan en `%LOCALAPPDATA%\MegalodonRust` en Windows y en `$XDG_DATA_HOME/megalodon` o `~/.local/share/megalodon` en Linux. Desinstalar conserva estos datos. Los perfiles no se sincronizan entre equipos. Quien use la misma cuenta del sistema puede cambiar de perfil.
+Los perfiles, favoritos, ajustes e historial se guardan en `%LOCALAPPDATA%\MegalodonRust` en Windows y en `$XDG_DATA_HOME/megalodon` o `~/.local/share/megalodon` en Linux. Desinstalar conserva estos datos. Con Google Drive o WebDAV, se comparten además entre tus equipos mediante la carpeta `.megalodon-state` de tu biblioteca, junto con las imágenes elegidas para cada título. Cada equipo escribe solo sus propios archivos y prevalece el cambio más reciente. Las credenciales, las claves de los proveedores y los complementos no se comparten. Quien tenga acceso a esa carpeta de la biblioteca puede leer los nombres de perfil y el historial. Quien use la misma cuenta del sistema puede cambiar de perfil.
 
 Las credenciales de las conexiones y los enlaces de configuración de los complementos se protegen mediante DPAPI en Windows y una clave de Secret Service en Linux. rclone gestiona la autorización de Drive en su propio archivo de configuración. Al consultar un complemento, el proveedor elegido recibe el identificador de la obra y, cuando corresponde, la temporada y el episodio. Las fuentes de imágenes consultan datos del título y no reciben el historial ni los favoritos.
 

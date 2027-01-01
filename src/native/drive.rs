@@ -163,7 +163,7 @@ pub fn list_with_env(
         .collect())
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Entry {
     pub path: String,
@@ -222,6 +222,62 @@ pub fn sync_metadata(
         .arg(config);
     output(cmd, cancel, Duration::from_secs(900))?;
     Ok(())
+}
+
+/// Brings the shared state written by other devices into a local copy. Starting
+/// at the library root tells «nobody has written yet» from «no connection».
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_state(
+    exe: &Path,
+    config: &Path,
+    remote: &str,
+    destination: &Path,
+    (device, adopted): (&str, bool),
+    cancel: &AtomicBool,
+    environment: &[(String, String)],
+) -> Result<(), String> {
+    std::fs::create_dir_all(destination).map_err(|_| "No se puede guardar tu progreso.")?;
+    let folder = super::sync::FOLDER;
+    let mut cmd = command(exe);
+    cmd.envs(environment.iter().cloned());
+    cmd.arg("copy").arg(remote).arg(destination);
+    if adopted {
+        cmd.args(["--filter", &format!("- /{folder}/devices/{device}.*")]);
+    } else {
+        cmd.args(["--filter", &format!("+ /{folder}/progress/*.json")]);
+    }
+    cmd.args([
+        "--filter",
+        &format!("+ /{folder}/devices/*.json"),
+        "--filter",
+        "- *",
+        "--max-size",
+        "32M",
+        "--retries",
+        "1",
+    ]);
+    if !environment.is_empty() {
+        // WebDAV servers rarely keep dates: a change of equal size would be missed.
+        cmd.arg("--ignore-times");
+    }
+    cmd.arg("--config").arg(config);
+    output(cmd, cancel, Duration::from_secs(120)).map(|_| ())
+}
+/// Whether the connection was authorised only to read. Connections managed by
+/// the person's own rclone say so in the same place.
+pub fn read_only(config: &Path, remote: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(config) else {
+        return false;
+    };
+    let section = format!("[{}]", remote.split(':').next().unwrap_or(""));
+    text.lines()
+        .map(str::trim)
+        .skip_while(|line| *line != section)
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| line.split_once('='))
+        .find(|(key, _)| key.trim() == "scope")
+        .is_some_and(|(_, scope)| scope.split(',').all(|s| s.trim().ends_with("readonly")))
 }
 
 pub const WEBDAV_REMOTE: &str = "megalodon_cloud:";
@@ -320,7 +376,8 @@ pub fn connect_webdav(
     })
 }
 /// Copies one local file to `relative` inside the connection (Drive or WebDAV),
-/// creating folders as needed. Used only for the library's image folder.
+/// creating folders as needed. Used only for images and the shared state.
+#[allow(clippy::too_many_arguments)]
 pub fn upload(
     exe: &Path,
     config: &Path,
@@ -329,6 +386,7 @@ pub fn upload(
     local: &Path,
     cancel: &AtomicBool,
     environment: &[(String, String)],
+    wait: Duration,
 ) -> Result<(), String> {
     if cfg!(feature = "dev-preview") {
         return Err("Drive está en modo de solo lectura en DEV.".into());
@@ -349,9 +407,11 @@ pub fn upload(
     cmd.arg("copyto")
         .arg(local)
         .arg(destination)
+        // Without dates, a new version of equal size would be skipped.
+        .arg("--ignore-times")
         .arg("--config")
         .arg(config);
-    output(cmd, cancel, Duration::from_secs(120)).map(|_| ()).map_err(|_| {
+    output(cmd, cancel, wait).map(|_| ()).map_err(|_| {
         "No se pudo guardar la imagen en la conexión. Si es de solo lectura, permite guardar imágenes en Ajustes → Imágenes y fichas.".into()
     })
 }

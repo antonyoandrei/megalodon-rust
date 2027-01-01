@@ -2,7 +2,7 @@ use super::{
     data, drive,
     jellyfin::{Catalog, Item, User},
     sources::{self, Kind, Source},
-    subtitles,
+    subtitles, sync,
 };
 use std::{
     collections::HashMap,
@@ -14,6 +14,9 @@ use std::{
     time::Instant,
 };
 use unicode_normalization::UnicodeNormalization;
+
+/// An image may be large and the connection slow.
+const UPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 pub struct Files {
     pub source: Source,
@@ -32,6 +35,13 @@ pub struct Files {
     pub art_dirs: HashMap<String, String>,
     /// The person's avatars: `<image folder>/avatars/<category>/…` or `avatars/…`.
     pub avatars: Vec<LibraryAvatar>,
+    /// The library as it was listed, to renew only its images.
+    listing: Arc<Vec<drive::Entry>>,
+    /// Folder holding the shared state, «» for the library root.
+    pub state_root: String,
+    /// Item id → the name every device gives that title, and the way back.
+    pub paths: HashMap<String, String>,
+    pub titles: HashMap<String, String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct LibraryAvatar {
@@ -54,10 +64,11 @@ fn is_image(path: &str) -> bool {
 fn collect_avatars(
     paths: &std::collections::HashSet<String>,
     art_folder: &str,
+    state_root: &str,
 ) -> Vec<(String, String, String)> {
     let roots = [
         format!("{}/avatars/", art_folder.to_lowercase()),
-        "avatars/".to_owned(),
+        format!("{}avatars/", state_root.to_lowercase()),
     ];
     let mut found: Vec<(String, String, String)> = paths
         .iter()
@@ -173,7 +184,12 @@ fn title_key(name: &str) -> (String, Option<u32>) {
     )
 }
 /// Picks the image folder: the configured name, else the first known one present.
-fn find_art_folder(configured: &str, paths: &std::collections::HashSet<String>) -> (String, bool) {
+/// Connected to the whole Drive, the folder sits inside the one that holds the library.
+fn find_art_folder(
+    configured: &str,
+    state_root: &str,
+    paths: &std::collections::HashSet<String>,
+) -> (String, bool) {
     let configured = configured
         .trim()
         .trim_matches(['/', '\\'])
@@ -183,19 +199,21 @@ fn find_art_folder(configured: &str, paths: &std::collections::HashSet<String>) 
         paths.iter().any(|p| p.to_lowercase().starts_with(&prefix))
     };
     if !configured.is_empty() {
+        let inside = format!("{state_root}{configured}");
+        if !exists(&configured) && exists(&inside) {
+            return (inside, true);
+        }
         return (configured.clone(), exists(&configured));
     }
     for name in ART_FOLDERS {
-        if let Some(path) = paths.iter().find(|p| {
-            p.split('/')
-                .next()
-                .is_some_and(|first| first.to_lowercase() == name)
-                && p.contains('/')
+        if let Some(first) = paths.iter().find_map(|p| {
+            let (first, _) = p.strip_prefix(state_root)?.split_once('/')?;
+            (first.to_lowercase() == name).then_some(first)
         }) {
-            return (path.split('/').next().unwrap_or(name).to_owned(), true);
+            return (format!("{state_root}{first}"), true);
         }
     }
-    ("posters".into(), false)
+    (format!("{state_root}posters"), false)
 }
 impl Files {
     #[cfg(test)]
@@ -319,6 +337,18 @@ impl Files {
         stream: Option<Arc<drive::Stream>>,
     ) -> Result<Self, String> {
         let metadata = data::data_dir().join("metadata").join(&source.id);
+        let listing = Arc::new(if stream.is_some() {
+            entries.to_vec()
+        } else {
+            vec![]
+        });
+        // Connected to a whole Drive that holds a library in one of its folders,
+        // that folder is the library: nothing else in the Drive belongs here.
+        let state_root = sync::root(entries.iter().map(|e| e.path.as_str()));
+        let entries: Vec<&drive::Entry> = entries
+            .iter()
+            .filter(|e| e.path.starts_with(&state_root))
+            .collect();
         let mut artwork_versions: Vec<_> = entries
             .iter()
             .filter(|e| is_image(&e.path))
@@ -338,14 +368,20 @@ impl Files {
             art_folder_exists: false,
             art_dirs: HashMap::new(),
             avatars: vec![],
+            state_root,
+            listing,
+            paths: HashMap::new(),
+            titles: HashMap::new(),
         };
         let available: std::collections::HashSet<_> =
             entries.iter().map(|e| e.path.replace('\\', "/")).collect();
-        let (folder, folder_exists) = find_art_folder(art_folder, &available);
+        let (folder, folder_exists) = find_art_folder(art_folder, &files.state_root, &available);
         files.art_folder = folder;
         files.art_folder_exists = folder_exists;
         let art_prefix = format!("{}/", files.art_folder.to_lowercase());
-        for (path, category, label) in collect_avatars(&available, &files.art_folder) {
+        for (path, category, label) in
+            collect_avatars(&available, &files.art_folder, &files.state_root)
+        {
             let (location, local) = match &root {
                 Some(root) => (root.join(&path).to_string_lossy().into_owned(), true),
                 None => (
@@ -474,6 +510,7 @@ impl Files {
                     );
                     tidy_title(&mut series);
                     files.attach_art(&mut series, series_folder, "", &available, root.as_deref());
+                    files.name_title(&series_id, &series_folder.to_string_lossy());
                     title_keys.insert(
                         series_id.clone(),
                         vec![
@@ -538,6 +575,7 @@ impl Files {
                 }
                 files.subtitles.insert(id.clone(), list);
             }
+            files.name_title(&id, relative);
             files.media.insert(id, location);
             files.items.push(item);
         }
@@ -545,6 +583,28 @@ impl Files {
         files.attach_recovered_art(&data::data_dir().join("recovered-art"));
         files.items.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(files)
+    }
+    /// The same library with its image folder as it is now, or `None` when
+    /// nothing in it has been added, replaced or deleted.
+    pub fn with_art(&self, art: Vec<drive::Entry>, configured: &str) -> Option<Self> {
+        let stream = self.stream.clone()?;
+        let entries = renew_art(&self.listing, &self.art_folder, art)?;
+        let files = Self::from_entries(
+            self.source.clone(),
+            &AtomicBool::new(false),
+            configured,
+            &entries,
+            None,
+            Some(stream),
+        )
+        .ok()?;
+        update_inventory(&self.source.id, &entries);
+        Some(files)
+    }
+    fn name_title(&mut self, id: &str, relative: &str) {
+        let path = sync::title_path(relative, &self.state_root);
+        self.titles.insert(path.clone(), id.into());
+        self.paths.insert(id.into(), path);
     }
     /// Local copies from a previous library are keyed by source-specific item IDs.
     /// The library's own files always win; online alternatives remain available.
@@ -708,7 +768,16 @@ impl Files {
                 remote,
             } => {
                 let runtime = drive::executable().unwrap_or_else(|| executable.clone());
-                drive::upload(&runtime, config, remote, relative, local, cancel, &[])
+                drive::upload(
+                    &runtime,
+                    config,
+                    remote,
+                    relative,
+                    local,
+                    cancel,
+                    &[],
+                    UPLOAD_WAIT,
+                )
             }
             Kind::WebDav {
                 url,
@@ -727,6 +796,7 @@ impl Files {
                     local,
                     cancel,
                     &environment,
+                    UPLOAD_WAIT,
                 )
             }
             Kind::Jellyfin { .. } => Err("Esta conexión no admite imágenes propias.".into()),
@@ -922,6 +992,43 @@ fn cached_inventory(source: &str) -> Option<Vec<drive::Entry>> {
         return None;
     }
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+/// The listing with the image folder replaced by `art`, if that changes it.
+fn renew_art(
+    listing: &[drive::Entry],
+    folder: &str,
+    art: Vec<drive::Entry>,
+) -> Option<Vec<drive::Entry>> {
+    let prefix = format!("{}/", folder.to_lowercase());
+    let images = |entries: &[drive::Entry]| -> std::collections::BTreeSet<(String, String)> {
+        entries
+            .iter()
+            .filter(|e| is_image(&e.path) && e.path.to_lowercase().starts_with(&prefix))
+            .map(|e| (e.path.clone(), e.mod_time.clone()))
+            .collect()
+    };
+    if images(listing) == images(&art) {
+        return None;
+    }
+    Some(
+        listing
+            .iter()
+            .filter(|e| !e.path.to_lowercase().starts_with(&prefix))
+            .cloned()
+            .chain(art)
+            .collect(),
+    )
+}
+/// Keeps the date of the saved listing: its videos are as old as they were.
+fn update_inventory(source: &str, entries: &[drive::Entry]) {
+    let path = inventory_path(source);
+    let Ok(date) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
+        return; // Already due for a full listing.
+    };
+    save_inventory(source, entries);
+    if let Ok(file) = std::fs::File::options().write(true).open(path) {
+        let _ = file.set_modified(date);
+    }
 }
 fn save_inventory(source: &str, entries: &[drive::Entry]) {
     if cfg!(test) {
@@ -1223,6 +1330,31 @@ fn tidy_title(item: &mut Item) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_added_replaced_or_deleted_elsewhere_renew_the_library() {
+        let entry = |path: &str, date: &str| drive::Entry {
+            path: path.into(),
+            mod_time: date.into(),
+        };
+        let listing = [
+            entry("Películas/Dune.mkv", "1"),
+            entry("Posters/Dune (2021)/poster.jpg", "1"),
+            entry("Posters/avatars/A/a.png", "1"),
+        ];
+        let art = listing[1..].to_vec();
+        assert!(renew_art(&listing, "Posters", art.clone()).is_none());
+        let mut replaced = art.clone();
+        replaced[0].mod_time = "2".into();
+        let renewed = renew_art(&listing, "Posters", replaced).unwrap();
+        assert_eq!(renewed.len(), 3);
+        assert!(renewed.iter().any(|e| e.mod_time == "2"));
+        let renewed = renew_art(&listing, "Posters", art[..1].to_vec()).unwrap();
+        assert!(!renewed.iter().any(|e| e.path.contains("avatars")));
+        let mut added = art;
+        added.push(entry("Posters/Dune (2021)/logo.png", "3"));
+        assert_eq!(renew_art(&listing, "Posters", added).unwrap().len(), 4);
+    }
     #[test]
     #[ignore = "Explicit MEGALODON_DATA_DIR, cached inventory and provider access"]
     fn saved_catalog_metadata() {
@@ -1561,7 +1693,7 @@ mod tests {
         .into_iter()
         .map(String::from)
         .collect();
-        let found = collect_avatars(&paths, "posters");
+        let found = collect_avatars(&paths, "posters", "");
         let labels: Vec<_> = found.iter().map(|(_, c, l)| format!("{c}/{l}")).collect();
         assert_eq!(
             labels,
@@ -1611,13 +1743,16 @@ mod tests {
             "Movies/a.mkv".to_owned(),
         ]
         .into();
-        assert_eq!(find_art_folder("", &paths), ("Images".to_owned(), true));
+        assert_eq!(find_art_folder("", "", &paths), ("Images".to_owned(), true));
         assert_eq!(
-            find_art_folder("Mis portadas/", &paths),
+            find_art_folder("Mis portadas/", "", &paths),
             ("Mis portadas".to_owned(), false)
         );
         let none: std::collections::HashSet<String> = ["Movies/a.mkv".to_owned()].into();
-        assert_eq!(find_art_folder("", &none), ("posters".to_owned(), false));
+        assert_eq!(
+            find_art_folder("", "", &none),
+            ("posters".to_owned(), false)
+        );
         assert_eq!(
             title_key("Dragon Ball Z - Dead Zone (1989)"),
             ("dragonballzdeadzone".into(), Some(1989))

@@ -318,6 +318,46 @@ impl Preferences {
         self.hidden_resume.retain(|key| !theirs(key));
         true
     }
+    /// Gives a person another id, keeping everything that is theirs.
+    pub fn rename_profile_id(&mut self, old: &str, new: &str) {
+        let Some(name) = self.local_profiles.remove(old) else {
+            return;
+        };
+        self.local_profiles.insert(new.into(), name);
+        if self.local_profile == old {
+            self.local_profile = new.into();
+        }
+        if let Some(addons) = self.addons.remove(old) {
+            self.addons.insert(new.into(), addons);
+        }
+        let rename = |key: String| -> String {
+            // Keys are «scope|person» or «scope|person|title».
+            let mut parts = key.splitn(3, '|').collect::<Vec<_>>();
+            if parts.get(1) == Some(&old) {
+                parts[1] = new;
+                return parts.join("|");
+            }
+            key
+        };
+        fn move_keys<V>(
+            map: &mut std::collections::HashMap<String, V>,
+            rename: impl Fn(String) -> String,
+        ) {
+            *map = std::mem::take(map)
+                .into_iter()
+                .map(|(key, value)| (rename(key), value))
+                .collect();
+        }
+        move_keys(&mut self.avatars, rename);
+        move_keys(&mut self.profile_settings, rename);
+        move_keys(&mut self.history, rename);
+        move_keys(&mut self.favorites, rename);
+        move_keys(&mut self.positions, rename);
+        self.hidden_resume = std::mem::take(&mut self.hidden_resume)
+            .into_iter()
+            .map(rename)
+            .collect();
+    }
     pub fn remember_settings(&mut self, key: &str) {
         self.profile_settings
             .insert(key.into(), self.current_settings());

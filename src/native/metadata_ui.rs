@@ -70,6 +70,7 @@ impl Megalodon {
         let Some(catalog) = self.catalog.clone() else {
             return;
         };
+        self.metadata_started();
         self.metadata.busy = true;
         self.metadata.status = "Completando fichas e imágenes…".into();
         let settings = self.metadata.settings.clone();
@@ -133,6 +134,7 @@ impl Megalodon {
         }
         self.metadata.dirty = false;
         self.metadata.patches.clear();
+        self.notice_changes(ctx);
         // A different image folder needs the library read again (from cache).
         if let Some(files) = &self.files
             && files.art_folder != self.metadata.settings.art_folder
@@ -239,7 +241,7 @@ impl Megalodon {
             if ctl::button(
                 ui,
                 r,
-                "Permitir guardar imágenes en Drive",
+                "Permitir guardar en Drive",
                 Some(Icon::Cloud),
                 ButtonStyle::Quiet,
             )
@@ -573,6 +575,25 @@ impl Megalodon {
         self.metadata.picker = Some(id.to_owned());
         self.metadata.picker_kind = kind;
     }
+    /// The person's choices over the automatic images. Choosing the library's own
+    /// image stops counting while the library has none: it may have been deleted.
+    pub(super) fn with_choices(&self, patch: metadata::Patch) -> metadata::Patch {
+        let mut patch = patch.with_choices(&self.metadata.choices);
+        let Some(files) = &self.files else {
+            return patch;
+        };
+        for (kind, choice) in self.metadata.choices.get(&patch.id).into_iter().flatten() {
+            let key = (patch.id.clone(), kind.clone());
+            if choice == metadata::LOCAL_CHOICE
+                && !files.pictures.contains_key(&key)
+                && !self.metadata.uploads.contains_key(&key)
+                && let Some(url) = patch.auto_images.get(kind)
+            {
+                patch.images.insert(kind.clone(), url.clone());
+            }
+        }
+        patch
+    }
     /// Saves an override (None = automatic) and refreshes everything showing the title.
     pub(super) fn choose_artwork(&mut self, id: &str, kind: &str, choice: Option<String>) {
         let entry = self.metadata.choices.entry(id.to_owned()).or_default();
@@ -591,7 +612,7 @@ impl Megalodon {
             self.error = Some(e);
         }
         if let Some(patch) = self.metadata.patches.remove(id) {
-            let patch = patch.with_choices(&self.metadata.choices);
+            let patch = self.with_choices(patch);
             self.metadata.patches.insert(id.to_owned(), patch);
         }
         let item = self

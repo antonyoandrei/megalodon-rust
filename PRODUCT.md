@@ -1,6 +1,8 @@
 # Megalodon
 
-## Revisión vigente 0.5.1
+## Revisión vigente 0.6.0
+
+El estado vive en la biblioteca (decisión del 1 de enero de 2027): `.megalodon-state` en Drive o WebDAV guarda perfiles, progreso, favoritos, ocultos y las imágenes exactas de cada título, para que todos los equipos muestren lo mismo. Un archivo por equipo, gana lo más reciente, nunca credenciales ni claves. Será también la base de la app de iOS.
 
 La serie se resuelve en una pantalla: escenario y un carrusel de episodios abierto en el que toca. Seguir viendo propone el episodio siguiente en todas las fuentes. Los perfiles se renombran, cambian de avatar y se eliminan desde la app, y todos muestran su foto al abrir. Drive, carpetas y WebDAV se pueden enviar a la tele, probado en LG. Chromecast recibe los subtítulos elegidos y el ordenador se pausa al elegir receptor.
 

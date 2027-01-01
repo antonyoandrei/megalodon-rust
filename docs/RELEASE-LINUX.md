@@ -1,8 +1,8 @@
-## Megalodon 0.5.1 para Linux x64
+## Megalodon 0.6.0 para Linux x64
 
 **Actualizaciones opcionales en Linux** para Ubuntu 24.04 de 64 bits con Wayland y X11. Si usas la 0.4.0, instala esta versión manualmente una vez.
 
-Descarga **Megalodon-0.5.1-linux-x64.deb** y, desde la carpeta de descarga, ejecuta `sudo apt install ./Megalodon-0.5.1-linux-x64.deb`. Para probarlo sin instalar el programa, el archivo `.tar.gz` utiliza libmpv y rclone del sistema.
+Descarga **Megalodon-0.6.0-linux-x64.deb** y, desde la carpeta de descarga, ejecuta `sudo apt install ./Megalodon-0.6.0-linux-x64.deb`. Para probarlo sin instalar el programa, el archivo `.tar.gz` utiliza libmpv y rclone del sistema.
 
 - Abre vídeos locales o conecta una carpeta, Google Drive, WebDAV o un servidor Jellyfin existente.
 - Crea perfiles locales y conserva los favoritos y el progreso de cada persona.
@@ -13,6 +13,20 @@ En **Ajustes → Actualizaciones**, elige **Manual**, **Avisar** (opción inicia
 Consulta la [guía de Linux](https://github.com/antonyoandrei/megalodon-rust/blob/main/docs/LINUX.md) para ver dependencias y opciones de actualización.
 
 ### Cambios de esta versión
+
+**Todo igual en todos tus equipos.** Con Google Drive o WebDAV, los perfiles, sus avatares y temas, el progreso, los favoritos, lo que quitas de Seguir viendo y el cartel, el fondo y el logotipo de cada título se guardan en la carpeta `.megalodon-state` de tu biblioteca. Abre Megalodon en otro ordenador con la misma biblioteca y aparece todo como lo dejaste, aunque ese equipo no tenga clave de TMDB.
+
+**Tus imágenes, también.** Los carteles, fondos, logotipos y avatares que subes, sustituyes o borras llegan a los demás equipos en la siguiente lectura, al abrir o a los pocos minutos. Sirve igual si cambias la carpeta de imágenes directamente en Drive.
+
+**Solo tu biblioteca.** Si conectas el Drive completo y la biblioteca está en una carpeta, Megalodon la encuentra y muestra únicamente esa carpeta.
+
+**Cada equipo escribe solo lo suyo.** Si dos cambian lo mismo, se queda lo más reciente. Sin conexión sigue funcionando y se envía después. Las contraseñas, las claves de los proveedores, los complementos y el volumen no salen de cada ordenador. Antes de empezar se guarda una copia de tus datos.
+
+**Actualiza Megalodon en todos tus equipos.** Las conexiones creadas desde la app solo pueden leer Drive: en **Ajustes → Conexiones**, pulsa **Permitir guardar en Drive** una vez. Google pide entonces acceso de edición al Drive completo; Megalodon solo escribe en `.megalodon-state` y en tu carpeta de imágenes.
+
+**Eliminar un perfil** lo elimina ahora en todos los equipos que comparten la biblioteca.
+
+### Cambios de la 0.5.1
 
 **Subtítulos en Chromecast.** Al enviar un vídeo se ven los subtítulos que tengas elegidos: los de texto incluidos en un MKV y los archivos SRT, ASS, SSA y VTT que lo acompañan. En la pantalla de transmisión puedes cambiarlos o quitarlos. Empiezan a los pocos segundos y el resto se carga mientras ves el vídeo. Los subtítulos de imagen (PGS, VobSub) no se pueden enviar.
 
