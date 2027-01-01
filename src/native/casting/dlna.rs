@@ -172,12 +172,18 @@ fn soap(service: &str, action: &str, args: &[(&str, String)]) -> String {
         "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{service}\">{body}</u:{action}></s:Body></s:Envelope>"
     )
 }
+const UNREACHABLE: &str = "El televisor no responde. Comprueba su conexión.";
 pub struct Connection {
     client: reqwest::blocking::Client,
     control: String,
     service: String,
     url: String,
     last: f64,
+    /// Where to jump once the TV allows it, and how many times it may still refuse.
+    resume: Option<(f64, u8)>,
+    shown: Status,
+    /// Questions in a row without an answer. A busy TV skips some.
+    missed: u8,
 }
 /// Byte seeking on an unconverted file, in DLNA's vocabulary.
 pub const SEEKABLE: &str =
@@ -190,6 +196,7 @@ impl Connection {
         mime: &str,
         title: &str,
         start: f64,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, String> {
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(5))
@@ -202,6 +209,9 @@ impl Connection {
             service: service.into(),
             url: url.into(),
             last: start,
+            resume: (start >= 1.0).then_some((start, 15)),
+            shown: Status::default(),
+            missed: 0,
         };
         let features = if mime.contains("mpegurl") {
             "*"
@@ -214,44 +224,92 @@ impl Connection {
             escape(mime),
             escape(url)
         );
-        connection.call(
+        connection.release(cancelled);
+        let mut tries = 0;
+        while let Err(error) = connection.call(
             "SetAVTransportURI",
-            vec![("CurrentURI", url.into()), ("CurrentURIMetaData", metadata)],
-        )?;
+            vec![
+                ("CurrentURI", url.into()),
+                ("CurrentURIMetaData", metadata.clone()),
+            ],
+        ) {
+            // The TV may need a moment after letting go of the last video.
+            tries += 1;
+            if tries == 3 || cancelled() {
+                return Err(error);
+            }
+            std::thread::sleep(Duration::from_millis(800));
+            connection.release(cancelled);
+        }
         // SetAVTransportURI must succeed before Play. On failure, do not stop another owner's media.
         let mut loaded = || -> Result<(), String> {
-            connection.call("Play", vec![("Speed", "1".into())])?;
-            // A TV refuses to seek while it is still opening the video.
-            connection.wait_until_playing(Duration::from_secs(25))?;
-            if start >= 1.0 {
-                let mut tries = 0;
-                while let Err(error) = connection.command(Command::Seek(start)) {
-                    tries += 1;
-                    if tries == 4 {
-                        return Err(error);
-                    }
-                    std::thread::sleep(Duration::from_millis(700));
-                }
+            // LG answers only once it has opened the video, which from the cloud takes
+            // a while. Without an answer, what counts is whether it starts.
+            if let Err(error) = connection.call("Play", vec![("Speed", "1".into())])
+                && error != UNREACHABLE
+            {
+                return Err(error);
             }
+            // A TV refuses to seek while it is still opening the video.
+            connection.wait_until_playing(Duration::from_secs(60), cancelled)?;
+            connection.resume();
             Ok(())
         };
         if let Err(error) = loaded() {
-            let _ = connection.command(Command::Stop);
+            // A TV may also refuse to stop while it is opening the video.
+            for _ in 0..3 {
+                if connection.command(Command::Stop).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(700));
+            }
             return Err(error);
         }
         Ok(connection)
     }
+    /// A TV whose video vanished, because the computer closed or changed network,
+    /// can stay opening it for hours and refuses any other until it is stopped.
+    /// Only a session that Megalodon started is ended this way.
+    fn release(&self, cancelled: &dyn Fn() -> bool) {
+        if !self.position().is_ok_and(|(url, _, _)| relayed(&url)) {
+            return;
+        }
+        let _ = self.call("Stop", vec![]);
+        for _ in 0..12 {
+            let stopped = self
+                .transport()
+                .is_ok_and(|s| matches!(s.as_str(), "STOPPED" | "NO_MEDIA_PRESENT"));
+            if stopped || cancelled() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    }
+    /// Jumps to the saved point. A refusal is not a failure: the video goes on
+    /// and the next status tries again.
+    fn resume(&mut self) {
+        if let Some((start, tries)) = self.resume.take() {
+            let done = self.command(Command::Seek(start)).is_ok();
+            self.resume = (!done && tries > 0).then(|| (start, tries - 1));
+        }
+    }
     fn call(&self, action: &str, mut args: Vec<(&str, String)>) -> Result<String, String> {
         use std::io::Read;
         args.insert(0, ("InstanceID", "0".into()));
+        let slow = matches!(action, "SetAVTransportURI" | "Play");
+        let started = std::time::Instant::now();
         let response = self
             .client
             .post(&self.control)
+            .timeout(Duration::from_secs(if slow { 30 } else { 5 }))
             .header("Content-Type", "text/xml; charset=\"utf-8\"")
             .header("SOAPAction", format!("\"{}#{action}\"", self.service))
             .body(soap(&self.service, action, &args))
             .send()
-            .map_err(|_| "El televisor no responde. Comprueba su conexión.")?;
+            .map_err(|_| {
+                super::trace(&format!("{action}: no answer, {:?}", started.elapsed()));
+                UNREACHABLE
+            })?;
         let ok = response.status().is_success();
         let mut body = String::new();
         response
@@ -262,12 +320,27 @@ impl Connection {
             return Err("Respuesta del televisor demasiado grande.".into());
         }
         if !ok {
+            // UPnP: 701 and 705 mean busy, not that the video is unsuitable.
+            let code = roxmltree::Document::parse(&body)
+                .ok()
+                .and_then(|doc| text(&doc, "errorCode").map(str::to_owned));
+            super::trace(&format!(
+                "{action}: refused {code:?}, {:?}",
+                started.elapsed()
+            ));
+            let busy = matches!(code.as_deref(), Some("701" | "705"));
             return Err(match action {
+                "SetAVTransportURI" if busy => {
+                    "El televisor sigue ocupado con otro vídeo. Ciérralo en la TV y vuelve a intentarlo."
+                }
                 "Seek" => "Este televisor no admite saltos en este formato.",
                 "SetAVTransportURI" => "El televisor no admite este vídeo.",
                 _ => "El televisor rechazó el control de reproducción.",
             }
             .into());
+        }
+        if !action.starts_with("Get") {
+            super::trace(&format!("{action}: ok, {:?}", started.elapsed()));
         }
         Ok(body)
     }
@@ -277,20 +350,44 @@ impl Connection {
             roxmltree::Document::parse(&body).map_err(|_| "Estado del televisor no válido.")?;
         Ok(text(&doc, "CurrentTransportState").unwrap_or("").into())
     }
-    fn wait_until_playing(&self, limit: Duration) -> Result<(), String> {
+    fn wait_until_playing(
+        &self,
+        limit: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
         let started = std::time::Instant::now();
+        let mut first = None;
         loop {
-            match self.transport()?.as_str() {
+            if cancelled() {
+                return Err("Conexión cancelada.".into());
+            }
+            let state = match self.transport() {
+                Ok(state) => state,
+                // Busy opening the video.
+                Err(error) if error == UNREACHABLE && started.elapsed() < limit => continue,
+                Err(error) => return Err(error),
+            };
+            match state.as_str() {
                 "PLAYING" | "PAUSED_PLAYBACK" => return Ok(()),
                 // Some receivers report the previous state for a moment.
                 "STOPPED" | "NO_MEDIA_PRESENT" if started.elapsed() > limit / 3 => {
                     return Err("El televisor no pudo abrir este vídeo.".into());
                 }
-                _ if started.elapsed() > limit => {
-                    return Err("El televisor tardó demasiado en abrir el vídeo.".into());
+                "STOPPED" | "NO_MEDIA_PRESENT" => {}
+                // Some TVs use states of their own, like LG_TRANSITIONING: a clock
+                // that moves is proof enough.
+                _ => {
+                    let (url, position, duration) = self.position().unwrap_or_default();
+                    super::trace(&format!("{state}: {position} of {duration}"));
+                    if url == self.url && position > *first.get_or_insert(position) {
+                        return Ok(());
+                    }
                 }
-                _ => std::thread::sleep(Duration::from_millis(400)),
             }
+            if started.elapsed() > limit {
+                return Err("El televisor tardó demasiado en abrir el vídeo.".into());
+            }
+            std::thread::sleep(Duration::from_millis(400));
         }
     }
     fn position(&self) -> Result<(String, f64, f64), String> {
@@ -307,6 +404,10 @@ impl Connection {
         let (url, _, _) = self.position()?;
         if url != self.url {
             return Err("El televisor está reproduciendo otro contenido.".into());
+        }
+        // A jump or a stop asked by the person replaces the saved point.
+        if matches!(command, Command::Seek(_) | Command::Stop) {
+            self.resume = None;
         }
         match command {
             Command::Pause(true) => self.call("Pause", vec![]),
@@ -329,14 +430,31 @@ impl Connection {
         .map(|_| ())
     }
     pub fn status(&mut self) -> Result<Status, String> {
+        match self.ask() {
+            Err(error) if error == UNREACHABLE && self.missed < 4 => {
+                self.missed += 1;
+                Ok(self.shown.clone())
+            }
+            Err(error) => Err(error),
+            Ok(status) => {
+                self.missed = 0;
+                self.shown = status.clone();
+                Ok(status)
+            }
+        }
+    }
+    fn ask(&mut self) -> Result<Status, String> {
+        self.resume();
         let (url, position, duration) = self.position()?;
         if !url.is_empty() && url != self.url {
             return Err("La reproducción del televisor cambió desde otro dispositivo.".into());
         }
         let state = self.transport()?;
         let ended = matches!(state.as_str(), "STOPPED" | "NO_MEDIA_PRESENT");
+        super::trace(&format!("{state}: {position} of {duration}"));
         // A stopped TV reports 0: keep where the video really was.
-        if !ended {
+        // Before the jump, its clock is not where the person was.
+        if !ended && self.resume.is_none() {
             self.last = position;
         }
         Ok(Status {
@@ -347,6 +465,14 @@ impl Connection {
             finished: false,
         })
     }
+}
+/// An address of a Megalodon relay, of this session or an earlier one.
+fn relayed(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        let parts: Vec<_> = url.path_segments().into_iter().flatten().collect();
+        matches!(parts[..], [ticket, "media", "0"]
+            if ticket.len() == 48 && ticket.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
 }
 fn seconds(text: &str) -> f64 {
     let parts: Vec<_> = text.split(':').collect();
@@ -436,6 +562,7 @@ mod tests {
                 "video/mp4",
                 "A & B",
                 72.0,
+                &|| false,
             )
             .unwrap();
             receiver.command(Command::Pause(true)).unwrap();
@@ -446,11 +573,13 @@ mod tests {
             {
                 let mut state = state.lock().unwrap();
                 assert_eq!(
-                    &state.actions[..6],
+                    &state.actions[..8],
                     &[
+                        "GetPositionInfo",
                         "SetAVTransportURI",
                         "Play",
                         "GetTransportInfo",
+                        "GetPositionInfo",
                         "GetTransportInfo",
                         "GetPositionInfo",
                         "Seek"
@@ -477,6 +606,124 @@ mod tests {
         .await
         .unwrap();
         server.abort();
+    }
+    /// A TV may not use the standard names for its states.
+    #[tokio::test]
+    async fn a_tv_with_its_own_states_counts_as_playing_when_its_clock_moves() {
+        use axum::{Router, http::HeaderMap, http::StatusCode, routing::post};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CLOCK: AtomicU32 = AtomicU32::new(0);
+        static SEEKS: AtomicU32 = AtomicU32::new(0);
+        async fn control(headers: HeaderMap) -> (StatusCode, String) {
+            let action = headers["soapaction"].to_str().unwrap();
+            if action.contains("#Seek") && SEEKS.fetch_add(1, Ordering::SeqCst) < 2 {
+                return (StatusCode::INTERNAL_SERVER_ERROR, String::new());
+            }
+            let clock = CLOCK.fetch_add(1, Ordering::SeqCst) / 4;
+            let body = format!(
+                "<R><CurrentTransportState>LG_TRANSITIONING</CurrentTransportState><TrackURI>http://127.0.0.1/v</TrackURI><RelTime>00:00:{clock:02}</RelTime><TrackDuration>01:30:00</TrackDuration></R>"
+            );
+            (StatusCode::OK, body)
+        }
+        let router = Router::new().route("/control", post(control));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/control", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        tokio::task::spawn_blocking(move || {
+            let service = "urn:schemas-upnp-org:service:AVTransport:1";
+            let media = "http://127.0.0.1/v";
+            let mut tv =
+                Connection::open(&url, service, media, "video/mp4", "A", 1200.0, &|| false)
+                    .unwrap();
+            // The refused jump neither ends the session nor loses the saved point.
+            let status = tv.status().unwrap();
+            assert!(!status.ended && !status.paused);
+            assert_eq!(status.position, 1200.0);
+            // The third one is accepted: from now on the TV's clock counts.
+            assert!(tv.status().unwrap().position < 60.0);
+            assert_eq!(SEEKS.load(Ordering::SeqCst), 3);
+        })
+        .await
+        .unwrap();
+        server.abort();
+    }
+    /// Seen on an LG: after losing a video it only accepts Stop.
+    #[tokio::test]
+    async fn a_tv_stuck_on_an_old_session_is_released_first() {
+        use axum::{Router, extract::State, http::HeaderMap, http::StatusCode, routing::post};
+        use std::sync::{Arc, Mutex};
+        type Shared = Arc<Mutex<(String, bool, Vec<String>)>>;
+        async fn control(
+            State(state): State<Shared>,
+            headers: HeaderMap,
+            body: String,
+        ) -> (StatusCode, String) {
+            let action = headers["soapaction"].to_str().unwrap();
+            let action = action.trim_matches('"').rsplit('#').next().unwrap();
+            let mut state = state.lock().unwrap();
+            state.2.push(action.into());
+            match action {
+                "Stop" => state.1 = false,
+                "SetAVTransportURI" if state.1 => {
+                    let error = "<R><errorCode>705</errorCode></R>".to_owned();
+                    return (StatusCode::INTERNAL_SERVER_ERROR, error);
+                }
+                "SetAVTransportURI" => {
+                    let doc = roxmltree::Document::parse(&body).unwrap();
+                    state.0 = text(&doc, "CurrentURI").unwrap().into();
+                }
+                "Play" => state.1 = true,
+                _ => {}
+            }
+            let current = match (state.1, state.0.ends_with("new")) {
+                (true, true) => "PLAYING",
+                (true, false) => "LG_TRANSITIONING",
+                _ => "STOPPED",
+            };
+            let body = format!(
+                "<R><CurrentTransportState>{current}</CurrentTransportState><TrackURI>{}</TrackURI></R>",
+                state.0
+            );
+            (StatusCode::OK, body)
+        }
+        let old = format!("http://192.168.1.20:1234/{}/media/0", "a1".repeat(24));
+        assert!(relayed(&old));
+        for (uri, ours) in [(old.as_str(), true), ("http://other/film.mp4", false)] {
+            let state: Shared = Arc::new(Mutex::new((uri.to_owned(), true, vec![])));
+            let router = Router::new()
+                .route("/control", post(control))
+                .with_state(state.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/control", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            let result = tokio::task::spawn_blocking(move || {
+                let service = "urn:schemas-upnp-org:service:AVTransport:1";
+                Connection::open(
+                    &url,
+                    service,
+                    "http://h/new",
+                    "video/mp4",
+                    "A",
+                    0.0,
+                    &|| false,
+                )
+                .map(|_| ())
+            })
+            .await
+            .unwrap();
+            let stopped = state.lock().unwrap().2.iter().any(|a| a == "Stop");
+            assert_eq!(stopped, ours);
+            if ours {
+                result.unwrap();
+            } else {
+                assert!(result.unwrap_err().contains("ocupado"));
+            }
+            server.abort();
+        }
     }
     #[test]
     fn receiver_discovery_rejects_cross_host_urls_and_escapes_metadata() {

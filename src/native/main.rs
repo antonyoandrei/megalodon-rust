@@ -1064,7 +1064,10 @@ impl Megalodon {
                         self.casting.connecting = false;
                         match result {
                             Ok(remote) => self.casting.remote = Some(*remote),
-                            Err(error) => self.casting.error = Some(error),
+                            Err(error) => {
+                                self.cast_failed();
+                                self.casting.error = Some(error);
+                            }
                         }
                     }
                 }
@@ -1544,7 +1547,15 @@ impl eframe::App for Megalodon {
         self.source_editor
             .cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        let cast = self.casting.remote.as_mut().and_then(|r| r.take_worker());
         self.stop();
+        if let Some(cast) = cast {
+            // A TV left without its video stays stuck: give it time to stop.
+            let since = Instant::now();
+            while !cast.is_finished() && since.elapsed() < Duration::from_secs(4) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
         self.files = None;
         let _ = self.save_preferences();
         if let Some(player) = &self.player {

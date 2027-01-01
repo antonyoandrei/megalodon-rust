@@ -1,4 +1,8 @@
-use super::{Library, Status, data};
+use super::{
+    Library, Status,
+    captions::{Captions, Progress as Reading, STAGES},
+    data,
+};
 #[cfg(test)]
 #[path = "relay_tests.rs"]
 mod integration_tests;
@@ -16,7 +20,7 @@ use serde_json::{Value, json};
 use std::{
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -37,6 +41,7 @@ struct Shared {
     file: Option<PathBuf>,
     /// The type of an original file. Upstream servers guess it per machine.
     original: Option<&'static str>,
+    captions: OnceLock<Arc<Captions>>,
 }
 /// Where the video comes from. Jellyfin negotiates a format with its server;
 /// a file library sends the original file as it is.
@@ -244,9 +249,11 @@ impl Relay {
             cancel: rx.clone(),
             original: library.is_none().then_some(media_source.mime),
             file: media_source.file,
+            captions: OnceLock::new(),
         });
         let router = Router::new()
-            .route("/{ticket}/media/{index}", get(media))
+            .route("/{ticket}/media/{index}", get(media).options(preflight))
+            .route("/{ticket}/text/{track}", get(text).options(preflight))
             .route("/{ticket}/watch", get(watch))
             .route("/{ticket}/client/{asset}", get(asset))
             .route("/{ticket}/progress", post(progress))
@@ -278,6 +285,13 @@ impl Relay {
     pub fn media_url(&self) -> String {
         format!("{}/media/0", self.state.public)
     }
+    /// Serves these subtitles for as long as the video.
+    pub fn caption(&self, captions: Arc<Captions>) {
+        let _ = self.state.captions.set(captions);
+    }
+    pub fn caption_url(&self, track: usize) -> String {
+        format!("{}/text/{track}", self.state.public)
+    }
     pub fn watch_url(&self) -> String {
         format!("{}/watch", self.state.public)
     }
@@ -290,6 +304,9 @@ impl Relay {
         }
         self.closed = true;
         let _ = self.cancel.send(true);
+        if let Some(captions) = self.state.captions.get() {
+            captions.close();
+        }
         if self.transcoding
             && let Some(library) = self.library.clone()
         {
@@ -411,6 +428,62 @@ fn headers(response: &mut Response) {
         response.headers_mut().insert(name, value.parse().unwrap());
     }
 }
+/// A receiver's browser asks first when it loads subtitles next to a video.
+async fn preflight(
+    State(state): State<Arc<Shared>>,
+    Path((ticket, _)): Path<(String, String)>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if !permitted(&state, &ticket, peer) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    headers(&mut response);
+    for (name, value) in [
+        ("access-control-allow-methods", "GET, HEAD, OPTIONS"),
+        (
+            "access-control-allow-headers",
+            "Content-Type, Accept-Encoding, Range",
+        ),
+    ] {
+        response.headers_mut().insert(name, value.parse().unwrap());
+    }
+    response
+}
+async fn text(
+    State(state): State<Arc<Shared>>,
+    Path((ticket, track)): Path<(String, usize)>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    let Some(captions) = state
+        .captions
+        .get()
+        .filter(|_| permitted(&state, &ticket, peer))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // A receiver may ask for every piece at once: wait for those on their way.
+    let text = loop {
+        if let Some(text) = captions.text(track) {
+            break text;
+        }
+        if *state.cancel.borrow()
+            || track == 0
+            || captions.selected() != Some((track - 1) / STAGES)
+            || captions.progress() == Reading::Failed
+        {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let mut response = (
+        [("content-type", "text/vtt; charset=utf-8")],
+        text.to_string(),
+    )
+        .into_response();
+    headers(&mut response);
+    response
+}
 async fn media(
     State(state): State<Arc<Shared>>,
     Path((ticket, index)): Path<(String, usize)>,
@@ -421,6 +494,9 @@ async fn media(
     if !permitted(&state, &ticket, peer) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let range = headers_in.get("range").and_then(|r| r.to_str().ok());
+    let asked = format!("{method} {}", range.unwrap_or("all"));
+    let started = Instant::now();
     if let Some(path) = &state.file {
         return if index == 0 {
             local_media(&state, path, &method, &headers_in).await
@@ -437,6 +513,8 @@ async fn media(
     }
     let mut cancel = state.cancel.clone();
     let response = tokio::select! {result=request.send()=>result,_=cancel.changed()=>return StatusCode::GONE.into_response()};
+    let status = response.as_ref().map(|r| r.status().as_u16()).unwrap_or(0);
+    super::trace(&format!("video {asked}: {status}, {:?}", started.elapsed()));
     let Ok(mut response) = response else {
         return StatusCode::BAD_GATEWAY.into_response();
     };

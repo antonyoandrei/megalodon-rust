@@ -1,8 +1,8 @@
 # Megalodon
 
-## Revisión vigente 0.5.0
+## Revisión vigente 0.5.1
 
-La serie se resuelve en una pantalla: escenario y un carrusel de episodios abierto en el que toca. Seguir viendo propone el episodio siguiente en todas las fuentes. Los perfiles se renombran, cambian de avatar y se eliminan desde la app, y todos muestran su foto al abrir. Drive, carpetas y WebDAV se pueden enviar a la tele; falta verificarlo con receptores físicos.
+La serie se resuelve en una pantalla: escenario y un carrusel de episodios abierto en el que toca. Seguir viendo propone el episodio siguiente en todas las fuentes. Los perfiles se renombran, cambian de avatar y se eliminan desde la app, y todos muestran su foto al abrir. Drive, carpetas y WebDAV se pueden enviar a la tele, probado en LG. Chromecast recibe los subtítulos elegidos y el ordenador se pausa al elegir receptor.
 
 ## Revisión 0.4.3
 

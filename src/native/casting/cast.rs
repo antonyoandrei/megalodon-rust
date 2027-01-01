@@ -1,5 +1,8 @@
 //! Cast V2 framing from rust-cast, with bounded reads, deadlines and heartbeat handling.
-use super::{Command, Status};
+use super::{
+    Command, Status,
+    captions::{STAGES, Track},
+};
 use native_tls::{TlsConnector, TlsStream};
 use protobuf::Message;
 use rust_cast::cast::cast_channel::{
@@ -26,6 +29,24 @@ pub struct Connection {
     url: String,
     duration: f64,
     last: f64,
+}
+/// Every piece of every subtitle, declared with the video. Cast does not allow
+/// adding one later; the receiver loads each when it is shown.
+pub fn text_tracks(tracks: &[Track], url: impl Fn(usize) -> String) -> Vec<Value> {
+    (0..tracks.len() * STAGES)
+        .map(|index| {
+            let track = &tracks[index / STAGES];
+            let language = if track.language.is_empty() {
+                "und"
+            } else {
+                &track.language
+            };
+            json!({
+                "trackId":index + 1,"type":"TEXT","subtype":"SUBTITLES","name":track.title,
+                "language":language,"trackContentId":url(index + 1),"trackContentType":"text/vtt"
+            })
+        })
+        .collect()
 }
 fn frame(namespace: &str, destination: &str, payload: &Value) -> Result<Vec<u8>, String> {
     let mut message = CastMessage::new();
@@ -65,6 +86,7 @@ impl Connection {
         title: &str,
         start: f64,
         duration: f64,
+        tracks: Vec<Value>,
     ) -> Result<Self, String> {
         let std::net::IpAddr::V4(ip) = address.ip() else {
             return Err("Receptor no válido.".into());
@@ -126,7 +148,25 @@ impl Connection {
             &json!({"type":"CONNECT","origin":{}}),
         )?;
         connection.transport.clone_from(&transport);
-        let loaded=connection.request(MEDIA,&transport,json!({"type":"LOAD","sessionId":session,"autoplay":true,"currentTime":start,"media":{"contentId":url,"contentType":mime,"streamType":"BUFFERED","duration":duration,"metadata":{"metadataType":0,"title":title}}}))?;
+        let mut media = json!({
+            "contentId":url,"contentType":mime,"streamType":"BUFFERED","duration":duration,
+            "metadata":{"metadataType":0,"title":title}
+        });
+        if !tracks.is_empty() {
+            media["tracks"] = json!(tracks);
+            media["textTrackStyle"] = json!({
+                "foregroundColor":"#FFFFFFFF","backgroundColor":"#00000000",
+                "edgeType":"OUTLINE","edgeColor":"#000000FF","fontScale":1.0
+            });
+        }
+        let loaded = connection.request(
+            MEDIA,
+            &transport,
+            json!({
+                "type":"LOAD","sessionId":session,"autoplay":true,"currentTime":start,
+                "activeTrackIds":[],"media":media
+            }),
+        )?;
         connection.media_session = loaded["status"]
             .as_array()
             .and_then(|s| s.first())
@@ -186,6 +226,18 @@ impl Connection {
             }
         }
         Err("Chromecast tardó demasiado en responder.".into())
+    }
+    /// Shows one of the declared subtitles, or none.
+    pub fn show_text(&mut self, track: Option<usize>) -> Result<(), String> {
+        self.entry()?;
+        let ids: Vec<_> = track.into_iter().collect();
+        let body = json!({
+            "type":"EDIT_TRACKS_INFO","mediaSessionId":self.media_session,"activeTrackIds":ids
+        });
+        let transport = self.transport.clone();
+        // A receiver that rejects subtitles must not stop the video.
+        let _ = self.request(MEDIA, &transport, body);
+        Ok(())
     }
     fn entry(&mut self) -> Result<Value, String> {
         let transport = self.transport.clone();

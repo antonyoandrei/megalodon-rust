@@ -4,10 +4,10 @@ Megalodon para Linux está orientado a **Ubuntu 24.04 x86_64** con Wayland o X11
 
 ## Instalar
 
-Descarga el archivo `Megalodon-0.5.0-linux-x64.deb` de la publicación de Linux. Abre una terminal en la carpeta de descarga y ejecuta lo siguiente.
+Descarga el archivo `Megalodon-0.5.1-linux-x64.deb` de la publicación de Linux. Abre una terminal en la carpeta de descarga y ejecuta lo siguiente.
 
 ```bash
-sudo apt install ./Megalodon-0.5.0-linux-x64.deb
+sudo apt install ./Megalodon-0.5.1-linux-x64.deb
 ```
 
 Abre **Megalodon** en el menú de aplicaciones. Puedes arrastrar un archivo de vídeo sobre la ventana o abrirlo con `megalodon --open "/ruta/al/vídeo.mkv"`. La segunda apertura envía el archivo a la ventana que ya está abierta.
@@ -20,8 +20,8 @@ El `.tar.gz` incluye el programa, el icono y las licencias. Utiliza las bibliote
 
 ```bash
 sudo apt install libmpv2 rclone libssl3t64 libdbus-1-3 libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-egl1 libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 xdg-desktop-portal xdg-utils ca-certificates fonts-dejavu-core
-tar -xzf Megalodon-0.5.0-linux-x64.tar.gz
-./Megalodon-0.5.0-linux-x64/megalodon
+tar -xzf Megalodon-0.5.1-linux-x64.tar.gz
+./Megalodon-0.5.1-linux-x64/megalodon
 ```
 
 Si no aparece el selector de archivos, revisa el portal de tu escritorio. GNOME, KDE y GTK ofrecen implementaciones de `xdg-desktop-portal`. También se puede escribir la ruta en el formulario de carpeta.
@@ -36,7 +36,7 @@ Si usas Linux 0.4.0, instala el nuevo `.deb` o extrae el nuevo portátil una vez
 
 Los dos primeros modos buscan al abrir y cada 15 minutos. Si estás reproduciendo o transmitiendo, la comprobación espera. Las publicaciones proceden del repositorio configurado al compilar. Con otros orígenes, la app enlaza a GitHub para instalar manualmente.
 
-**Paquete de Ubuntu.** El escritorio te pedirá autorización mediante polkit para que `dpkg` instale el paquete. Megalodon sigue ejecutándose con tu usuario. Si cancelas o falla la instalación, puedes reintentar esa versión desde Ajustes. La app no volverá a solicitarla automáticamente al cerrar. Si falta el agente de autorización o hay dependencias pendientes, instala el paquete con APT como en el primer paso. Para sustituir una compilación del mismo número usa `sudo apt install --reinstall ./Megalodon-0.5.0-linux-x64.deb` con el nombre del archivo descargado.
+**Paquete de Ubuntu.** El escritorio te pedirá autorización mediante polkit para que `dpkg` instale el paquete. Megalodon sigue ejecutándose con tu usuario. Si cancelas o falla la instalación, puedes reintentar esa versión desde Ajustes. La app no volverá a solicitarla automáticamente al cerrar. Si falta el agente de autorización o hay dependencias pendientes, instala el paquete con APT como en el primer paso. Para sustituir una compilación del mismo número usa `sudo apt install --reinstall ./Megalodon-0.5.1-linux-x64.deb` con el nombre del archivo descargado.
 
 **Portátil.** Conserva juntos el ejecutable `megalodon`, el icono y la carpeta `docs`. La actualización sustituye únicamente el ejecutable mediante un cambio de nombre atómico en tu carpeta. Para actualizar las bibliotecas del sistema, utiliza el gestor de paquetes de tu distribución.
 

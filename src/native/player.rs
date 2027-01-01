@@ -111,6 +111,10 @@ pub struct Track {
     pub codec: String,
     pub channels: usize,
     pub selected: bool,
+    /// Location of a subtitle stored apart from the video.
+    pub file: Option<String>,
+    /// Number of the track inside the file.
+    pub number: u64,
 }
 
 pub struct Player {
@@ -474,6 +478,8 @@ impl Player {
                     codec: self.get(&format!("{key}/codec")).unwrap_or_default(),
                     channels: self.number(&format!("{key}/demux-channel-count")) as usize,
                     selected: self.flag(&format!("{key}/selected")),
+                    file: self.get(&format!("{key}/external-filename")),
+                    number: self.number(&format!("{key}/src-id")) as u64,
                 })
             })
             .collect()

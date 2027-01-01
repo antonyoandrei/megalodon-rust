@@ -38,7 +38,7 @@ El fondo y los títulos permanecen fijos, sin parallax. El hero precarga sus esc
 
 ## Ver en otro dispositivo
 
-Durante la reproducción, el botón de pantalla permite buscar Chromecast y televisores DLNA, incluidos modelos LG compatibles. AirPlay utiliza un enlace temporal que se abre en Safari en iPhone, iPad o Mac. Drive, WebDAV y carpetas envían el archivo original, sin convertirlo. La transmisión tiene pruebas locales de protocolo. Falta validar la compatibilidad con receptores físicos. Consulta [Transmisión](CASTING.md) para formatos y límites.
+Durante la reproducción, el botón de pantalla permite buscar Chromecast y televisores DLNA, incluidos modelos LG compatibles. AirPlay utiliza un enlace temporal que se abre en Safari en iPhone, iPad o Mac. Drive, WebDAV y carpetas envían el archivo original, sin convertirlo. A Chromecast se envían también los subtítulos de texto. La transmisión se ha probado en televisores LG. Consulta [Transmisión](CASTING.md) para formatos y límites.
 
 ## Actualizar
 

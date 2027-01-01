@@ -1,9 +1,11 @@
 use super::*;
+use casting::captions::{self, Captions};
 use controls::{self as ctl, ButtonStyle, Icon, muted, text_color};
 
 #[derive(Default)]
 pub(super) struct Casting {
     pub open: bool,
+    texts_open: bool,
     pub searching: bool,
     pub connecting: bool,
     pub request: u64,
@@ -12,6 +14,8 @@ pub(super) struct Casting {
     pub remote: Option<casting::Remote>,
     pub handoff: Option<casting::Relay>,
     handoff_started: bool,
+    /// This computer was playing and waits for the receiver to start.
+    waiting: bool,
     last_report: Option<Instant>,
     last_handoff: Option<Instant>,
     seek: f64,
@@ -55,10 +59,21 @@ impl Megalodon {
         self.casting.searching = false;
         self.casting.connecting = true;
         self.casting.error = None;
-        let (position, duration) = {
+        let (position, duration, matroska, tracks) = {
             let player = player.lock().unwrap();
-            (player.number("time-pos"), player.number("duration"))
+            // The video waits here from now on, so both places never play at once.
+            if device.is_some() && !player.flag("pause") {
+                let _ = player.command(&["set", "pause", "yes"]);
+                self.casting.waiting = true;
+            }
+            (
+                player.number("time-pos"),
+                player.number("duration"),
+                player.get("file-format").is_some_and(|f| f.contains("mkv")),
+                player.tracks("sub"),
+            )
         };
+        let (tracks, selected) = sendable_texts(&tracks, &playback.subtitles, matroska);
         if playback.item.run_time_ticks.is_none_or(|t| t == 0) && duration > 0.0 {
             playback.item.run_time_ticks = Some((duration * 10_000_000.0) as u64);
         }
@@ -66,9 +81,22 @@ impl Megalodon {
         let ctx = ctx.clone();
         self.rt.spawn(async move {
             let message = if let Some(device) = device {
+                // The video goes ahead even if its subtitles cannot.
+                let cache = data::data_dir().join("subtitles");
+                let captions = (!tracks.is_empty())
+                    .then(|| {
+                        let cache = Some((cache, playback.item.id.clone()));
+                        Captions::new(tracks, &playback.url, &playback.headers, cache).ok()
+                    })
+                    .flatten();
+                if let Some(captions) = &captions
+                    && matches!(device.kind, casting::Kind::Cast(_))
+                {
+                    captions.select(selected, position);
+                }
                 Message::Remote(
                     request,
-                    casting::start(origin, playback, device, position)
+                    casting::start(origin, playback, device, position, captions)
                         .await
                         .map(Box::new),
                 )
@@ -172,6 +200,7 @@ impl Megalodon {
                         remote.connected = true;
                     }
                     self.casting.open = false;
+                    self.casting.waiting = false;
                     self.cast_report("");
                 }
                 casting::Event::Status(status) => {
@@ -226,6 +255,14 @@ impl Megalodon {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
+    /// Goes on here when the receiver did not get to play.
+    pub(super) fn cast_failed(&mut self) {
+        if std::mem::take(&mut self.casting.waiting)
+            && let Some(player) = &self.player
+        {
+            let _ = player.lock().unwrap().command(&["set", "pause", "no"]);
+        }
+    }
     fn cast_report(&mut self, _endpoint: &str) {
         self.casting.last_report = Some(Instant::now());
         if self.no_report {
@@ -270,6 +307,7 @@ impl Megalodon {
                     .and_then(|r| r.progress().map(|(s, _)| s.position))
             });
         self.cast_report("/Stopped");
+        self.cast_failed();
         self.casting.request = self.casting.request.wrapping_add(1);
         self.casting.connecting = false;
         self.casting.searching = false;
@@ -277,6 +315,7 @@ impl Megalodon {
         self.casting.last_report = None;
         self.casting.last_handoff = None;
         self.casting.burst = None;
+        self.casting.texts_open = false;
         let _enter = self.rt.enter();
         self.casting.remote.take();
         self.casting.handoff.take();
@@ -302,10 +341,15 @@ impl Megalodon {
         } else {
             return;
         };
-        if ctl::shortcut(ctx, Key::Escape) {
+        let captions = self
+            .casting
+            .remote
+            .as_ref()
+            .and_then(|r| r.captions.clone());
+        if !self.casting.texts_open && ctl::shortcut(ctx, Key::Escape) {
             self.casting.open = true;
         }
-        if !self.casting.open && !is_handoff {
+        if !self.casting.open && !self.casting.texts_open && !is_handoff {
             if ctl::shortcut(ctx, Key::Space)
                 && let Some(remote) = &self.casting.remote
             {
@@ -351,7 +395,9 @@ impl Megalodon {
                     self.stop();
                     return;
                 }
-                let center = r.center() - vec2(0.0, 60.0);
+                // In a short window everything moves up to leave room for the buttons.
+                let middle = (r.center().y - 60.0).min(r.bottom() - 350.0);
+                let center = pos2(r.center().x, middle);
                 ctl::icon(
                     ui.painter(),
                     Rect::from_center_size(center - vec2(0.0, 100.0), Vec2::splat(56.0)),
@@ -437,6 +483,30 @@ impl Megalodon {
                         FontId::proportional(14.0),
                         muted(),
                     );
+                    if let Some(captions) = &captions {
+                        let label = match (captions.progress(), captions.selected()) {
+                            (captions::Progress::Preparing, _) => "Preparando subtítulos…".into(),
+                            (captions::Progress::Failed, _) => {
+                                "No se pudieron leer los subtítulos".into()
+                            }
+                            (_, Some(track)) => {
+                                format!("Subtítulos: {}", captions.tracks[track].title)
+                            }
+                            _ => "Subtítulos desactivados".into(),
+                        };
+                        let width = (r.width() - 80.0).min(340.0);
+                        if ctl::button(
+                            ui,
+                            Rect::from_center_size(center + vec2(0.0, 248.0), vec2(width, 44.0)),
+                            &label,
+                            Some(Icon::Subtitles),
+                            ButtonStyle::Quiet,
+                        )
+                        .clicked()
+                        {
+                            self.casting.texts_open = true;
+                        }
+                    }
                 } else {
                     ui.painter().text(
                         center + vec2(0.0, 90.0),
@@ -461,6 +531,49 @@ impl Megalodon {
                     self.end_cast(true);
                 }
             });
+        if self.casting.texts_open
+            && let Some(captions) = captions
+        {
+            self.texts_menu(ctx, &captions, status.position);
+        }
+    }
+    fn texts_menu(&mut self, ctx: &Context, captions: &Arc<Captions>, position: f64) {
+        let modal = egui::Modal::new(Id::new("cast-texts"))
+            .frame(ctl::menu_frame().inner_margin(24))
+            .show(ctx, |ui| {
+                ui.set_width(360.0_f32.min(ctx.content_rect().width() - 80.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Subtítulos en la TV").size(22.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                        if ctl::icon_button(ui, r, Icon::Close, "Cerrar subtítulos", false)
+                            .clicked()
+                        {
+                            self.casting.texts_open = false;
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+                let selected = captions.selected();
+                let mut options = vec![(
+                    "Desactivados".to_owned(),
+                    "Sin subtítulos".to_owned(),
+                    selected.is_none(),
+                )];
+                options.extend(captions.tracks.iter().enumerate().map(|(index, track)| {
+                    let on = selected == Some(index);
+                    (track.title.clone(), track.detail.clone(), on)
+                }));
+                ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                    if let Some(index) = ctl::menu_options(ui, "cast-texts", &options) {
+                        captions.select(index.checked_sub(1), position);
+                        self.casting.texts_open = false;
+                    }
+                });
+            });
+        if modal.should_close() {
+            self.casting.texts_open = false;
+        }
     }
     fn remote_skip(&mut self, status: &casting::Status, seconds: i32) {
         self.casting.burst = Some(playback_ui::SeekBurst::push(
@@ -471,4 +584,39 @@ impl Megalodon {
             Instant::now(),
         ));
     }
+}
+
+/// The player's subtitles that can be converted for the TV, and the chosen one.
+fn sendable_texts(
+    tracks: &[player::Track],
+    files: &[(String, String, String)],
+    matroska: bool,
+) -> (Vec<captions::Track>, Option<usize>) {
+    let mut found = Vec::new();
+    let mut selected = None;
+    for track in tracks {
+        let source = match &track.file {
+            // Only files the library itself paired with this video.
+            Some(file) if files.iter().any(|f| f.0 == *file) && captions::readable_file(file) => {
+                captions::Source::File(file.clone())
+            }
+            None if matroska && matches!(track.codec.as_str(), "subrip" | "ass" | "webvtt") => {
+                captions::Source::Matroska(track.number)
+            }
+            _ => continue,
+        };
+        if track.selected {
+            selected = Some(found.len());
+        }
+        let (title, detail, _) = playback_ui::track_description(track);
+        found.push(captions::Track {
+            title,
+            detail,
+            language: subtitles::language_code(&track.language)
+                .unwrap_or_default()
+                .to_owned(),
+            source,
+        });
+    }
+    (found, selected)
 }

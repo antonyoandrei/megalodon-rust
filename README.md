@@ -28,7 +28,7 @@ Necesitas Windows 10 u 11 de 64 bits y un controlador gráfico con OpenGL. El in
 
 ### Linux x64
 
-Elige la publicación **Linux x64**. En Ubuntu 24.04, descarga el paquete `.deb` y ejecuta `sudo apt install ./Megalodon-0.5.0-linux-x64.deb` desde la carpeta de descarga. Aparecerá en el menú de aplicaciones. La [guía de Linux](docs/LINUX.md) explica cómo usar el archivo portátil, actualizar y compilar desde el código fuente.
+Elige la publicación **Linux x64**. En Ubuntu 24.04, descarga el paquete `.deb` y ejecuta `sudo apt install ./Megalodon-0.5.1-linux-x64.deb` desde la carpeta de descarga. Aparecerá en el menú de aplicaciones. La [guía de Linux](docs/LINUX.md) explica cómo usar el archivo portátil, actualizar y compilar desde el código fuente.
 
 ## Conectar una biblioteca
 

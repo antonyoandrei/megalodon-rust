@@ -793,7 +793,7 @@ impl Megalodon {
     }
 }
 
-fn track_description(track: &player::Track) -> (String, String, bool) {
+pub(super) fn track_description(track: &player::Track) -> (String, String, bool) {
     let language = match track.language.to_ascii_lowercase().as_str() {
         "spa" | "es" => "Español",
         "eng" | "en" => "Inglés",

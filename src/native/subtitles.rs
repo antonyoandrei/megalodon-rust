@@ -170,6 +170,11 @@ pub fn beside(video: &Path) -> Vec<(String, String, String)> {
 }
 
 /// Returns the code, the visible name and whether the word is a full name.
+/// Two-letter code of a language written in any common way, as receivers expect.
+pub fn language_code(word: &str) -> Option<&'static str> {
+    let word = word.to_lowercase();
+    language(word.split(['-', '_']).next()?).map(|l| l.0)
+}
 fn language(word: &str) -> Option<(&'static str, &'static str)> {
     Some(match word {
         "es" | "spa" | "esp" | "spanish" | "español" | "espanol" | "castellano" => {
